@@ -1,0 +1,13 @@
+# 依賴套件與暫存
+node_modules/
+.DS_Store
+
+# 打包編譯結果
+dist/
+dist-ssr/
+*.local
+
+# 本機環境變數（避免金鑰外洩）
+.env
+.env.local
+.env.production
