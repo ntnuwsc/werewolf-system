@@ -48,7 +48,7 @@ export default function DualWheelModal({
     setResultDir('');
     const options = ['順時針 ↻', '逆時針 ↺'];
     const targetIndex = Math.floor(Math.random() * 2);
-    const stopAngle = 360 - (targetIndex * 180 + 90);
+    const stopAngle = targetIndex * 180; // 指針停在該半圓正中間，不會停在分界線上
     const finalDegree = rotDir + (5 * 360) + ((stopAngle - (rotDir % 360) + 360) % 360);
     setRotDir(finalDegree);
     setTimeout(() => {
@@ -96,10 +96,10 @@ export default function DualWheelModal({
               </div>
               
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.3rem', minHeight: '28px', marginBottom: '0.8rem', justifyContent: 'center', alignItems: 'center' }}>
-                <button disabled={isSpinningNum} onClick={() => { setWheelNumberMode('all'); setResultNum(''); }} style={{ padding: '0.25rem 0.5rem', borderRadius: '6px', border: 'none', background: wheelNumberMode === 'all' ? 'var(--accent)' : 'transparent', color: wheelNumberMode === 'all' ? '#fff' : 'var(--text-muted)', fontSize: '0.75rem', fontWeight: 'bold', cursor: 'pointer' }}>全號碼</button>
-                <button disabled={isSpinningNum} onClick={() => { setWheelNumberMode('alive'); setResultNum(''); }} style={{ padding: '0.25rem 0.5rem', borderRadius: '6px', border: 'none', background: wheelNumberMode === 'alive' ? 'var(--accent)' : 'transparent', color: wheelNumberMode === 'alive' ? '#fff' : 'var(--text-muted)', fontSize: '0.75rem', fontWeight: 'bold', cursor: 'pointer' }}>僅存活</button>
-                {customWheelSeats && wheelNumberMode === 'tied' && <span style={{ padding: '0.25rem 0.5rem', borderRadius: '6px', background: '#eab308', color: '#000', fontSize: '0.75rem', fontWeight: 'bold' }}>平票組({customWheelSeats.length})</span>}
-                {customWheelSeats && wheelNumberMode === 'sheriff' && <span style={{ padding: '0.25rem 0.5rem', borderRadius: '6px', background: '#eab308', color: '#000', fontSize: '0.75rem', fontWeight: 'bold' }}>僅警上({customWheelSeats.length})</span>}
+                <button disabled={isSpinningNum} onClick={() => { setWheelNumberMode('all'); setResultNum(''); }} style={{ padding: '0.25rem 0.5rem', borderRadius: '6px', border: 'none', background: wheelNumberMode === 'all' ? 'var(--accent)' : 'transparent', color: wheelNumberMode === 'all' ? '#fff' : 'var(--text-muted)', fontSize: '0.8rem', fontWeight: 'bold', cursor: 'pointer' }}>全號碼</button>
+                <button disabled={isSpinningNum} onClick={() => { setWheelNumberMode('alive'); setResultNum(''); }} style={{ padding: '0.25rem 0.5rem', borderRadius: '6px', border: 'none', background: wheelNumberMode === 'alive' ? 'var(--accent)' : 'transparent', color: wheelNumberMode === 'alive' ? '#fff' : 'var(--text-muted)', fontSize: '0.8rem', fontWeight: 'bold', cursor: 'pointer' }}>僅存活</button>
+                {customWheelSeats && wheelNumberMode === 'tied' && <span style={{ padding: '0.25rem 0.5rem', borderRadius: '6px', background: '#eab308', color: '#000', fontSize: '0.8rem', fontWeight: 'bold' }}>平票組({customWheelSeats.length})</span>}
+                {customWheelSeats && wheelNumberMode === 'sheriff' && <span style={{ padding: '0.25rem 0.5rem', borderRadius: '6px', background: '#eab308', color: '#000', fontSize: '0.8rem', fontWeight: 'bold' }}>僅警上({customWheelSeats.length})</span>}
               </div>
 
               <div style={{ position: 'relative', width: '180px', height: '180px', margin: '0.5rem 0' }}>
@@ -113,7 +113,7 @@ export default function DualWheelModal({
                 </div>
               </div>
 
-              <div style={{ minHeight: '28px', margin: '0.4rem 0', fontWeight: 'bold', color: 'var(--accent)', fontSize: '1.1rem', textAlign: 'center' }}>
+              <div style={{ minHeight: '28px', margin: '0.4rem 0', fontWeight: 'bold', color: 'var(--accent-text)', fontSize: '1.1rem', textAlign: 'center' }}>
                 {resultNum ? `抽中：${resultNum} 號` : isSpinningNum ? '轉動中...' : `共 ${currentWheelSeats.length} 席`}
               </div>
             </div>
@@ -128,19 +128,19 @@ export default function DualWheelModal({
                 <Compass size={16} color="var(--accent)" /> 方向轉盤
               </div>
 
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: '28px', marginBottom: '0.8rem', fontSize: '0.75rem', color: 'var(--text-muted)' }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: '28px', marginBottom: '0.8rem', fontSize: '0.8rem', color: 'var(--text-muted)' }}>
                 發言順時針／逆時針判定
               </div>
 
               <div style={{ position: 'relative', width: '180px', height: '180px', margin: '0.5rem 0' }}>
                 <div style={{ position: 'absolute', top: '-10px', left: '50%', transform: 'translateX(-50%)', zIndex: 10, width: 0, height: 0, borderLeft: '8px solid transparent', borderRight: '8px solid transparent', borderTop: '14px solid var(--accent)' }} />
                 <div style={{ width: '100%', height: '100%', borderRadius: '50%', border: '4px solid var(--border-color)', position: 'relative', overflow: 'hidden', transform: `rotate(${rotDir}deg)`, transition: isSpinningDir ? 'transform 3.2s cubic-bezier(0.15, 0.9, 0.2, 1)' : 'none', background: 'var(--bg-card)' }}>
-                  <div style={{ position: 'absolute', top: 0, left: 0, width: '100%', height: '50%', background: 'rgba(37, 99, 235, 0.15)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}><span style={{ fontWeight: 'bold', color: 'var(--accent)' }}>順時針 ↻</span></div>
+                  <div style={{ position: 'absolute', top: 0, left: 0, width: '100%', height: '50%', background: 'rgba(37, 99, 235, 0.15)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}><span style={{ fontWeight: 'bold', color: 'var(--accent-text)' }}>順時針 ↻</span></div>
                   <div style={{ position: 'absolute', bottom: 0, left: 0, width: '100%', height: '50%', display: 'flex', alignItems: 'center', justifyContent: 'center' }}><span style={{ fontWeight: 'bold' }}>逆時針 ↺</span></div>
                 </div>
               </div>
 
-              <div style={{ minHeight: '28px', margin: '0.4rem 0', fontWeight: 'bold', color: 'var(--accent)', fontSize: '1.1rem', textAlign: 'center' }}>
+              <div style={{ minHeight: '28px', margin: '0.4rem 0', fontWeight: 'bold', color: 'var(--accent-text)', fontSize: '1.1rem', textAlign: 'center' }}>
                 {resultDir ? `抽中：${resultDir}` : isSpinningDir ? '轉動中...' : '等待旋轉'}
               </div>
             </div>

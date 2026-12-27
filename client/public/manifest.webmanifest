@@ -1,0 +1,9 @@
+{
+  "name": "狼人殺輔助程式",
+  "short_name": "狼人殺",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0f172a",
+  "theme_color": "#0f172a",
+  "icons": [{ "src": "/favicon.svg", "sizes": "any", "type": "image/svg+xml" }]
+}

@@ -1,581 +1,222 @@
-import { useState, useEffect } from 'react';
-import { ArrowLeft, CheckCircle, Plus, Minus, Trash2, BookmarkPlus, Sparkles, BookOpen, Layers, Edit3, Shuffle } from 'lucide-react';
+import { useMemo, useState } from 'react';
+import { BookOpen, BookmarkPlus, Layers, Search, Star, Trash2 } from 'lucide-react';
+import { RoleGroups, HandbookLink } from './ui';
+import { CAMP, CAMP_ORDER, boardLink, boardRoles, boardToDeal, campOf, canonRole, roleInfo, slotCamp, useHandbook } from '../lib/handbook';
+import { load, save } from '../lib/storage';
 
-export const COMMON_BOARDS = {
-  6: [{ name: '標準六人局 (預女雙民雙狼)', roles: ['狼人', '狼人', '預言家', '女巫', '平民', '平民'] }],
-  7: [{ name: '標準七人局 (預女獵雙民雙狼)', roles: ['狼人', '狼人', '預言家', '女巫', '獵人', '平民', '平民'] }],
+const STORE = 'f2f_saved_custom_boards';
+const many = (name, n) => Array.from({ length: n }, () => name);
+
+// 手冊目前只有 12 人版型，其他人數先用這些常見配置
+const SMALL_BOARDS = {
+  6: [{ name: '六人局（預女）', roles: [...many('狼人', 2), '預言家', '女巫', ...many('平民', 2)] }],
+  7: [{ name: '七人局（預女獵）', roles: [...many('狼人', 2), '預言家', '女巫', '獵人', ...many('平民', 2)] }],
   8: [
-    { name: '狼王守衛 (預女守雙民雙狼狼王)', roles: ['狼人', '狼人', '狼王', '預言家', '女巫', '守衛', '平民', '平民'] },
-    { name: '狼王獵人 (預女獵雙民雙狼狼王)', roles: ['狼人', '狼人', '狼王', '預言家', '女巫', '獵人', '平民', '平民'] }
+    { name: '八人狼王守衛', roles: [...many('狼人', 2), '狼王', '預言家', '女巫', '守衛', ...many('平民', 2)] },
+    { name: '八人狼王獵人', roles: [...many('狼人', 2), '狼王', '預言家', '女巫', '獵人', ...many('平民', 2)] }
   ],
   9: [
-    { name: '標準九人局 (預女獵三民三狼)', roles: ['狼人', '狼人', '狼人', '預言家', '女巫', '獵人', '平民', '平民', '平民'] },
-    { name: '九人純白夜影 (純白巫獵三民三狼)', roles: ['狼人', '狼人', '狼巫', '純白之夜', '女巫', '獵人', '平民', '平民', '平民'] }
+    { name: '九人局（預女獵）', roles: [...many('狼人', 3), '預言家', '女巫', '獵人', ...many('平民', 3)] },
+    { name: '九人純白夜影', roles: [...many('狼人', 2), '狼巫', '純白之女', '女巫', '獵人', ...many('平民', 3)] }
   ],
   10: [
-    { name: '速推騎士局 (預女獵騎三民三狼)', roles: ['狼人', '狼人', '狼人', '預言家', '女巫', '獵人', '騎士', '平民', '平民', '平民'] },
-    { name: '白狼王守衛局 (預女獵守三民雙狼白狼)', roles: ['狼人', '狼人', '白狼王', '預言家', '女巫', '獵人', '守衛', '平民', '平民', '平民'] }
+    { name: '十人騎士局', roles: [...many('狼人', 3), '預言家', '女巫', '獵人', '騎士', ...many('平民', 3)] },
+    { name: '十人白狼王守衛', roles: [...many('狼人', 2), '白狼王', '預言家', '女巫', '獵人', '守衛', ...many('平民', 3)] }
   ],
-  11: [{ name: '十一人狼王守衛', roles: ['狼人', '狼人', '狼人', '狼王', '預言家', '女巫', '獵人', '守衛', '平民', '平民', '平民'] }],
-  12: [
-    { name: '狼王守衛 (預設)', roles: ['狼人', '狼人', '狼人', '狼王', '預言家', '女巫', '獵人', '守衛', '平民', '平民', '平民', '平民'] },
-    { name: '白狼王守衛', roles: ['狼人', '狼人', '狼人', '白狼王', '預言家', '女巫', '獵人', '守衛', '平民', '平民', '平民', '平民'] },
-    { name: '狼美人騎士', roles: ['狼人', '狼人', '狼人', '狼美人', '預言家', '女巫', '守衛', '騎士', '平民', '平民', '平民', '平民'] },
-    { name: '攝夢人黑商', roles: ['狼人', '狼人', '狼人', '狼王', '預言家', '女巫', '黑市商人', '攝夢人', '平民', '平民', '平民', '平民'] },
-    { name: '預女獵白 (白痴)', roles: ['狼人', '狼人', '狼人', '白狼王', '預言家', '女巫', '獵人', '白痴', '平民', '平民', '平民', '平民'] }
-  ]
+  11: [{ name: '十一人狼王守衛', roles: [...many('狼人', 3), '狼王', '預言家', '女巫', '獵人', '守衛', ...many('平民', 3)] }]
+};
+const DUAL_BOARDS = {
+  8: [{ name: '八人雙身分', roles: [...many('狼人', 3), '狼王', '預言家', '女巫', '獵人', '守衛', '騎士', '白痴', ...many('平民', 6)] }]
 };
 
-const QUICK_ROLES = {
-  wolf: ['狼人', '狼王', '白狼王', '狼美人', '惡魔', '石像鬼', '機械狼', '隱狼', '血月使徒'],
-  god: ['預言家', '女巫', '獵人', '守衛', '騎士', '白痴', '攝夢人', '魔術師', '純白之夜', '黑市商人', '守墓人'],
-  villager: ['平民']
+const toConfigs = (roles) => {
+  const map = new Map();
+  roles.forEach((r) => map.set(r, (map.get(r) || 0) + 1));
+  return [...map].map(([name, n]) => ({ name, guaranteed: n, pool: 0 }));
+};
+const fromRaw = (raw) => {
+  if (!raw?.poolConfig?.isPoolMode) return toConfigs(raw?.roles || []);
+  const list = toConfigs(raw.poolConfig.guaranteedRoles);
+  raw.poolConfig.poolRoles.forEach((r) => {
+    const hit = list.find((x) => x.name === r);
+    if (hit) hit.pool += 1; else list.push({ name: r, guaranteed: 0, pool: 1 });
+  });
+  return list;
 };
 
-export default function BoardConfigView({
-  totalSeats,
-  roleInputs,
-  setRoleInputs,
-  onBack,
-  onGenerateDraft
-}) {
-  // ⭐️ 預設設定為「常見板型選擇」
-  const [activeTab, setActiveTab] = useState('common');
-  const [customRoleInput, setCustomRoleInput] = useState('');
-  const [savedCustomBoards, setSavedCustomBoards] = useState([]);
-  const [customBoardName, setCustomBoardName] = useState('');
+export default function BoardConfigView({ state, onBack, onDeal, onRole }) {
+  const book = useHandbook();
+  const need = state.totalSeats * (state.isDualRole ? 2 : 1);
+  const presets = (state.isDualRole ? DUAL_BOARDS : SMALL_BOARDS)[state.totalSeats] || [];
+  const boards = useMemo(() => (state.isDualRole ? [] : book.boards.filter((b) => b.players === state.totalSeats)), [book, state.isDualRole, state.totalSeats]);
 
-  // 雙軌角色陣列：[{ name: '平民', guaranteed: 3, pool: 2 }]
-  const [roleConfigs, setRoleConfigs] = useState([]);
-  const [isPoolModeEnabled, setIsPoolModeEnabled] = useState(false);
+  const [tab, setTab] = useState(boards.length || presets.length ? 'boards' : 'custom');
+  const [query, setQuery] = useState('');
+  const [category, setCategory] = useState('全部');
+  const [roleQuery, setRoleQuery] = useState('');
+  const [newCamp, setNewCamp] = useState('god');
+  const [saved, setSaved] = useState(() => load(STORE, []));
+  const [saveName, setSaveName] = useState('');
+  const [customCamps, setCustomCamps] = useState(() => state.roleCamps || {});
+  const [pick, setPick] = useState(() => {
+    if (state.rawConfig) return { name: state.boardName, configs: fromRaw(state.rawConfig), isPool: Boolean(state.rawConfig.poolConfig?.isPoolMode), note: '' };
+    if (presets.length) return { name: presets[0].name, configs: toConfigs(presets[0].roles), isPool: false, note: '' };
+    const std = boards.find((b) => b.name === '狼王守衛') || boards[0];
+    return std ? { name: std.name, ...boardToDeal(std) } : { name: '', configs: [], isPool: false, note: '' };
+  });
 
-  useEffect(() => {
-    const map = new Map();
-    roleInputs.forEach((r) => {
-      const name = (r || '').trim();
-      if (!name) return;
-      map.set(name, (map.get(name) || 0) + 1);
-    });
-    const initial = Array.from(map.entries()).map(([name, count]) => ({
-      name,
-      guaranteed: count,
-      pool: 0
-    }));
-    setRoleConfigs(initial);
-  }, []);
+  /* ---- 版型篩選：分類、搜尋、計數都由同一份手冊資料算出 ---- */
+  const q = query.trim();
+  const hit = (b) => !q || b.name.includes(q) || b.aliases.some((a) => a.includes(q)) || boardRoles(b).some((r) => r.includes(q) || canonRole(r).includes(q));
+  const found = boards.filter(hit);
+  const cats = ['全部', ...book.categories.filter((c) => boards.some((b) => b.category.includes(c)))];
+  const shown = category === '全部' ? found : found.filter((b) => b.category.includes(category));
+  const chosenBoard = boards.find((b) => b.name === pick.name);
 
-  useEffect(() => {
-    try {
-      const data = localStorage.getItem('f2f_saved_custom_boards');
-      if (data) setSavedCustomBoards(JSON.parse(data));
-    } catch (e) {}
-  }, []);
+  /* ---- 目前配置 ---- */
+  const { configs, isPool } = pick;
+  const fixed = configs.reduce((s, c) => s + c.guaranteed, 0);
+  const pool = configs.reduce((s, c) => s + c.pool, 0);
+  const total = fixed + pool;
+  const valid = isPool ? fixed <= need && total >= need : pool === 0 && fixed === need;
+  const status = valid ? (isPool ? `固定 ${fixed} 張，從 ${pool} 張中抽 ${need - fixed} 張` : `共 ${total} 張，剛好`)
+    : isPool ? (fixed > need ? `固定身分多了 ${fixed - need} 張` : `還差 ${need - total} 張`)
+      : total > need ? `多了 ${total - need} 張。請減少，或開啟「隨機抽牌」` : `還差 ${need - total} 張`;
 
-  // ⭐️ 判定目前配置是否與某個板型一致
-  const isRolesMatching = (presetRoles) => {
-    if (!presetRoles || presetRoles.length !== roleInputs.length) return false;
-    const sortedA = [...presetRoles].sort().join(',');
-    const sortedB = [...roleInputs].sort().join(',');
-    return sortedA === sortedB;
+  const edit = (next) => setPick((p) => ({ ...p, ...next, name: '', note: '' }));
+  const change = (name, key, d) => {
+    const list = configs.some((c) => c.name === name) ? configs : [...configs, { name, guaranteed: 0, pool: 0 }];
+    edit({ configs: list.map((c) => (c.name === name ? { ...c, [key]: Math.max(0, c[key] + d) } : c)).filter((c) => c.guaranteed + c.pool > 0) });
+  };
+  const add = (name) => change(name, isPool && fixed >= need ? 'pool' : 'guaranteed', 1);
+  const togglePool = (on) => edit({ isPool: on, configs: on ? configs : configs.map((c) => ({ ...c, guaranteed: c.guaranteed + c.pool, pool: 0 })) });
+
+  const rq = roleQuery.trim();
+  const roleHits = Object.keys(book.roles).filter((r) => (rq ? r.includes(rq) || book.roles[r].aliases.some((a) => a.includes(rq)) : ['狼人', '狼王', '白狼王', '狼美人', '預言家', '女巫', '獵人', '守衛', '騎士', '白痴', '攝夢人', '平民'].includes(r)));
+  const isNew = rq && !roleInfo(rq);
+  const addNew = () => { setCustomCamps((c) => ({ ...c, [rq]: newCamp })); add(rq); setRoleQuery(''); };
+
+  const pickPreset = (p) => setPick({ name: p.name, configs: toConfigs(p.roles), isPool: false, note: '' });
+  const pickSaved = (b) => {
+    if (b.camps) setCustomCamps((c) => ({ ...c, ...b.camps }));
+    setPick({ name: b.name, configs: b.roleConfigs || toConfigs(b.roles || []), isPool: Boolean(b.isPoolModeEnabled), note: '' });
+  };
+  const mine = saved.filter((b) => b.totalSeats === state.totalSeats && Boolean(b.isDualRole) === state.isDualRole);
+  const persist = (list) => { setSaved(list); save(STORE, list); };
+  const store = () => {
+    const name = saveName.trim() || `自訂 ${state.totalSeats} 人局`;
+    const camps = Object.fromEntries(configs.filter((c) => customCamps[c.name] && !roleInfo(c.name)).map((c) => [c.name, customCamps[c.name]]));
+    persist([...saved, { id: Date.now(), name, totalSeats: state.totalSeats, isDualRole: state.isDualRole, roleConfigs: configs, isPoolModeEnabled: isPool, camps }]);
+    setPick((p) => ({ ...p, name }));
+    setSaveName('');
+    setTab('mine');
   };
 
-  const totalGuaranteed = roleConfigs.reduce((acc, cur) => acc + (cur.guaranteed || 0), 0);
-  const totalPool = roleConfigs.reduce((acc, cur) => acc + (cur.pool || 0), 0);
-  const totalCards = totalGuaranteed + totalPool;
-  const neededFromPool = Math.max(0, totalSeats - totalGuaranteed);
-
-  const isConfigValid = isPoolModeEnabled
-    ? totalGuaranteed <= totalSeats && totalCards >= totalSeats && neededFromPool <= totalPool
-    : totalCards === totalSeats;
-
-  const handleAddRole = (roleName) => {
-    const name = roleName.trim();
-    if (!name) return;
-
-    setRoleConfigs((prev) => {
-      const idx = prev.findIndex((r) => r.name === name);
-      if (idx >= 0) {
-        const next = [...prev];
-        if (totalGuaranteed < totalSeats && !isPoolModeEnabled) {
-          next[idx] = { ...next[idx], guaranteed: next[idx].guaranteed + 1 };
-        } else {
-          next[idx] = { ...next[idx], pool: next[idx].pool + 1 };
-        }
-        return next;
-      } else {
-        const shouldBePool = isPoolModeEnabled || totalGuaranteed >= totalSeats;
-        return [...prev, { name, guaranteed: shouldBePool ? 0 : 1, pool: shouldBePool ? 1 : 0 }];
-      }
-    });
+  const dealNow = () => {
+    const g = configs.flatMap((c) => many(c.name, c.guaranteed));
+    const p = configs.flatMap((c) => many(c.name, c.pool));
+    const roleCamps = {};
+    configs.forEach((c) => { roleCamps[c.name] = slotCamp(c.name, customCamps); });
+    onDeal({ roles: [...g, ...p], poolConfig: isPool ? { isPoolMode: true, guaranteedRoles: g, poolRoles: p } : null, roleCamps, boardName: pick.name });
   };
 
-  const handleUpdateRoleCount = (index, field, delta) => {
-    setRoleConfigs((prev) => {
-      const next = [...prev];
-      const cur = next[index];
-      const newVal = Math.max(0, (cur[field] || 0) + delta);
-      next[index] = { ...cur, [field]: newVal };
-      if (next[index].guaranteed === 0 && next[index].pool === 0) {
-        next.splice(index, 1);
-      }
-      return next;
-    });
-  };
-
-  // 套用板型並同步更新 roleInputs
-  const handleApplyPreset = (roles) => {
-    setRoleInputs([...roles]);
-    const map = new Map();
-    roles.forEach((r) => map.set(r, (map.get(r) || 0) + 1));
-    const next = Array.from(map.entries()).map(([name, count]) => ({
-      name,
-      guaranteed: count,
-      pool: 0
-    }));
-    setRoleConfigs(next);
-    setIsPoolModeEnabled(false);
-  };
-
-  const handleProceedDraft = () => {
-    if (!isConfigValid) return;
-
-    const guaranteedRoles = [];
-    const poolRoles = [];
-    const allCandidateRoles = [];
-
-    roleConfigs.forEach((r) => {
-      for (let i = 0; i < r.guaranteed; i++) {
-        guaranteedRoles.push(r.name);
-        allCandidateRoles.push(r.name);
-      }
-      for (let i = 0; i < r.pool; i++) {
-        poolRoles.push(r.name);
-        allCandidateRoles.push(r.name);
-      }
-    });
-
-    setRoleInputs(allCandidateRoles);
-
-    onGenerateDraft({
-      roles: allCandidateRoles,
-      poolConfig: isPoolModeEnabled ? {
-        isPoolMode: true,
-        guaranteedRoles,
-        poolRoles
-      } : null
-    });
-  };
-
-  const handleSaveToLocalStorage = () => {
-    if (!isConfigValid) {
-      alert('請先確保卡牌配置合規後再儲存！');
-      return;
-    }
-    const name = customBoardName.trim() || `自訂 ${totalSeats} 人局 (${new Date().toLocaleDateString()})`;
-    const updated = [...savedCustomBoards, { id: Date.now(), name, totalSeats, roleConfigs, isPoolModeEnabled, roles: [...roleInputs] }];
-    setSavedCustomBoards(updated);
-    localStorage.setItem('f2f_saved_custom_boards', JSON.stringify(updated));
-    setCustomBoardName('');
-    alert(`成功儲存板型【${name}】！`);
-  };
+  const TabBtn = ({ id, icon, children }) => <button type="button" className={`btn grow ${tab === id ? 'primary' : ''}`} style={{ padding: '.4rem' }} onClick={() => setTab(id)}>{icon}{children}</button>;
 
   return (
-    <div style={{ maxWidth: '640px', margin: '0 auto', width: '100%' }}>
-      {/* 頂部標題 */}
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
-        <div>
-          <h2>配置本局身分板型</h2>
-          <span style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>
-            對局人數：<strong>{totalSeats} 人局</strong>
-          </span>
-        </div>
+    <div className="page">
+      <div>
+        <h2>選擇版型</h2>
+        <p className="muted small">{state.totalSeats} 人{state.isDualRole ? `・雙身分，共需 ${need} 張身分牌` : ''}</p>
+      </div>
+      <div className="row">
+        {TabBtn({ id: 'boards', icon: <BookOpen size={16} />, children: boards.length ? '社團手冊' : '常用' })}
+        {TabBtn({ id: 'custom', icon: <Layers size={16} />, children: '自訂' })}
+        {TabBtn({ id: 'mine', icon: <Star size={16} />, children: `我的（${mine.length}）` })}
       </div>
 
-      {/* 頁籤切換（常見板型置於首位） */}
-      <div style={{ display: 'flex', gap: '0.4rem', marginBottom: '1rem', background: 'var(--bg-card)', padding: '0.3rem', borderRadius: '10px', border: '1px solid var(--border-color)' }}>
-        <button
-          type="button"
-          onClick={() => setActiveTab('common')}
-          style={{
-            flex: 1,
-            padding: '0.6rem',
-            borderRadius: '8px',
-            border: 'none',
-            background: activeTab === 'common' ? 'var(--accent)' : 'transparent',
-            color: activeTab === 'common' ? '#fff' : 'var(--text-muted)',
-            fontWeight: 'bold',
-            fontSize: '0.85rem',
-            cursor: 'pointer',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            gap: '0.3rem'
-          }}
-        >
-          <BookOpen size={15} /> 常見推薦板型
-        </button>
-        <button
-          type="button"
-          onClick={() => setActiveTab('builder')}
-          style={{
-            flex: 1,
-            padding: '0.6rem',
-            borderRadius: '8px',
-            border: 'none',
-            background: activeTab === 'builder' ? 'var(--accent)' : 'transparent',
-            color: activeTab === 'builder' ? '#fff' : 'var(--text-muted)',
-            fontWeight: 'bold',
-            fontSize: '0.85rem',
-            cursor: 'pointer',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            gap: '0.3rem'
-          }}
-        >
-          <Layers size={15} /> 自訂卡池與數量
-        </button>
-      </div>
-
-      {/* 1. 常見推薦板型（支援選中高亮不同顏色框） */}
-      {activeTab === 'common' && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.8rem', marginBottom: '1.5rem' }}>
-          {(COMMON_BOARDS[totalSeats] || []).map((preset, idx) => {
-            const isSelected = isRolesMatching(preset.roles);
-            return (
-              <div
-                key={idx}
-                onClick={() => handleApplyPreset(preset.roles)}
-                style={{
-                  background: isSelected ? 'rgba(56, 189, 248, 0.08)' : 'var(--bg-card)',
-                  padding: '1rem',
-                  borderRadius: '10px',
-                  border: isSelected ? '2px solid #38bdf8' : '1px solid var(--border-color)',
-                  boxShadow: isSelected ? '0 0 10px rgba(56, 189, 248, 0.25)' : 'none',
-                  cursor: 'pointer',
-                  transition: 'all 0.2s ease',
-                  position: 'relative'
-                }}
-              >
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.4rem' }}>
-                  <div style={{ fontWeight: 'bold', fontSize: '1rem', color: isSelected ? '#38bdf8' : 'var(--accent)', display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
-                    <Sparkles size={16} /> {preset.name}
-                  </div>
-                  {isSelected && (
-                    <span style={{ fontSize: '0.75rem', fontWeight: 'bold', color: '#38bdf8', background: 'rgba(56, 189, 248, 0.15)', padding: '0.15rem 0.5rem', borderRadius: '4px', border: '1px solid #38bdf8' }}>
-                      ✓ 使用中
+      {tab === 'boards' && (
+        <div className="stack">
+          {presets.map((p) => <button key={p.name} type="button" className={`btn block ${pick.name === p.name ? 'on' : ''}`} onClick={() => pickPreset(p)}>{p.name}</button>)}
+          {boards.length > 0 && (
+            <>
+              <label className="row field" style={{ padding: '0 .8rem' }}><Search size={16} className="muted" /><input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="搜尋版型或角色" style={{ flex: 1, minWidth: 0, border: 'none', background: 'transparent', outline: 'none', minHeight: 42 }} /></label>
+              <div className="scroll-x">{cats.map((c) => <button key={c} type="button" className={`chip ${category === c ? 'on' : ''}`} onClick={() => setCategory(c)}>{c}（{c === '全部' ? found.length : found.filter((b) => b.category.includes(c)).length}）</button>)}</div>
+              <div className="stack" style={{ maxHeight: '46vh', overflowY: 'auto' }}>
+                {shown.map((b) => (
+                  <button key={b.name} type="button" className="card" style={{ textAlign: 'left', borderColor: pick.name === b.name ? 'var(--accent-text)' : undefined, borderWidth: pick.name === b.name ? 2 : 1 }} onClick={() => setPick({ name: b.name, ...boardToDeal(b) })}>
+                    <span className="row between"><span className="bold">{b.name}</span><span className="muted small">{b.category.join('・')}</span></span>
+                    <span className="small" style={{ display: 'block', marginTop: '.2rem' }}>
+                      {CAMP_ORDER.flatMap((camp) => (b.config[camp] || []).map(([n, c]) => <span key={camp + n} style={{ color: CAMP[camp].color, marginRight: '.5rem', display: 'inline-block' }}>{n}{c > 1 && `×${c}`}</span>))}
                     </span>
-                  )}
-                </div>
-
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.3rem' }}>
-                  {preset.roles.map((r, rIdx) => (
-                    <span
-                      key={rIdx}
-                      style={{
-                        fontSize: '0.75rem',
-                        padding: '0.2rem 0.5rem',
-                        borderRadius: '4px',
-                        background: r.includes('狼') ? 'rgba(239, 68, 68, 0.15)' : 'var(--bg-primary)',
-                        color: r.includes('狼') ? '#ef4444' : 'var(--text-main)',
-                        border: '1px solid var(--border-color)'
-                      }}
-                    >
-                      {r}
-                    </span>
-                  ))}
-                </div>
+                  </button>
+                ))}
+                {!shown.length && <p className="muted center-text small" style={{ padding: '1.5rem 0' }}>沒有符合的版型</p>}
               </div>
-            );
-          })}
-
-          {/* 我的自訂存檔板型 */}
-          {savedCustomBoards.filter((b) => b.totalSeats === totalSeats).length > 0 && (
-            <div style={{ marginTop: '0.8rem' }}>
-              <div style={{ fontSize: '0.85rem', fontWeight: 'bold', color: '#eab308', marginBottom: '0.5rem' }}>
-                ⭐ 我的常用自訂板型：
-              </div>
-              {savedCustomBoards.filter((b) => b.totalSeats === totalSeats).map((b) => {
-                const isSelected = isRolesMatching(b.roles);
-                return (
-                  <div
-                    key={b.id}
-                    style={{
-                      background: isSelected ? 'rgba(234, 179, 8, 0.12)' : 'var(--bg-card)',
-                      padding: '0.8rem 1rem',
-                      borderRadius: '8px',
-                      border: isSelected ? '2px solid #eab308' : '1px solid #eab30850',
-                      boxShadow: isSelected ? '0 0 10px rgba(234, 179, 8, 0.25)' : 'none',
-                      display: 'flex',
-                      justifyContent: 'space-between',
-                      alignItems: 'center',
-                      marginBottom: '0.4rem',
-                      transition: 'all 0.2s ease'
-                    }}
-                  >
-                    <div onClick={() => handleApplyPreset(b.roles)} style={{ cursor: 'pointer', flex: 1 }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                        <span style={{ fontWeight: 'bold', color: '#eab308', fontSize: '0.95rem' }}>{b.name}</span>
-                        {isSelected && (
-                          <span style={{ fontSize: '0.7rem', fontWeight: 'bold', color: '#eab308', background: 'rgba(234, 179, 8, 0.2)', padding: '0.1rem 0.4rem', borderRadius: '4px', border: '1px solid #eab308' }}>
-                            ✓ 使用中
-                          </span>
-                        )}
-                      </div>
-                      <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginTop: '0.2rem' }}>
-                        {b.roles.join(', ')}
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const u = savedCustomBoards.filter((x) => x.id !== b.id);
-                        setSavedCustomBoards(u);
-                        localStorage.setItem('f2f_saved_custom_boards', JSON.stringify(u));
-                      }}
-                      style={{ background: 'transparent', border: 'none', color: '#ef4444', cursor: 'pointer' }}
-                    >
-                      <Trash2 size={15} />
-                    </button>
-                  </div>
-                );
-              })}
-            </div>
+            </>
           )}
+          {!boards.length && !presets.length && <p className="muted small">這個人數還沒有現成版型，請用「自訂」。</p>}
         </div>
       )}
 
-      {/* 2. 自訂板型組裝 */}
-      {activeTab === 'builder' && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem', marginBottom: '1.2rem' }}>
-          {/* 特殊開關：啟用固定／非固定模式 */}
-          <div style={{ background: isPoolModeEnabled ? 'rgba(234, 179, 8, 0.12)' : 'var(--bg-card)', padding: '0.9rem 1rem', borderRadius: '10px', border: isPoolModeEnabled ? '2px solid #eab308' : '1px solid var(--border-color)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <div>
-              <div style={{ fontWeight: 'bold', fontSize: '0.95rem', display: 'flex', alignItems: 'center', gap: '0.4rem', color: isPoolModeEnabled ? '#eab308' : 'var(--text-main)' }}>
-                <Shuffle size={18} />
-                <span>特殊模式：啟用「固定身分 vs 非固定備選卡池」抽取</span>
-              </div>
-              <p style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginTop: '0.2rem' }}>
-                當總卡牌數大於玩家人數時，固定身分必發，非固定身分隨機盲抽補齊剩餘席位！
-              </p>
+      {tab === 'mine' && (
+        <div className="stack">
+          {mine.map((b) => (
+            <div key={b.id} className="row">
+              <button type="button" className={`btn grow ${pick.name === b.name ? 'on' : ''}`} onClick={() => pickSaved(b)}>{b.name}</button>
+              <button type="button" className="icon-btn danger" aria-label={`刪除 ${b.name}`} onClick={() => { if (window.confirm(`刪除「${b.name}」？`)) persist(saved.filter((x) => x.id !== b.id)); }}><Trash2 size={18} /></button>
             </div>
-            <label style={{ position: 'relative', display: 'inline-block', width: '44px', height: '24px', cursor: 'pointer' }}>
-              <input
-                type="checkbox"
-                checked={isPoolModeEnabled}
-                onChange={(e) => setIsPoolModeEnabled(e.target.checked)}
-                style={{ opacity: 0, width: 0, height: 0 }}
-              />
-              <span style={{ position: 'absolute', inset: 0, background: isPoolModeEnabled ? '#eab308' : 'var(--border-color)', borderRadius: '24px', transition: '0.2s' }}>
-                <span style={{ position: 'absolute', height: '18px', width: '18px', left: isPoolModeEnabled ? '23px' : '3px', bottom: '3px', background: '#fff', borderRadius: '50%', transition: '0.2s' }} />
+          ))}
+          {!mine.length && <p className="muted small">還沒有存過 {state.totalSeats} 人的版型。到「自訂」調整好後可以存起來，會存在這台裝置。</p>}
+        </div>
+      )}
+
+      {tab === 'custom' && (
+        <div className="stack">
+          <input className="field" value={roleQuery} onChange={(e) => setRoleQuery(e.target.value.slice(0, 20))} placeholder={`搜尋手冊 ${Object.keys(book.roles).length} 個角色，或輸入自創身分`} />
+          <div className="row wrap" style={{ gap: '.4rem', maxHeight: 150, overflowY: 'auto' }}>
+            {roleHits.map((r) => <button key={r} type="button" className="chip" style={{ color: CAMP[campOf(r)].color }} onClick={() => add(r)}>＋{r}</button>)}
+          </div>
+          {isNew && (
+            <div className="inset row wrap">
+              <span className="small grow">手冊沒有「{rq}」，陣營是：</span>
+              <select className="field" style={{ width: 'auto', minHeight: 38 }} value={newCamp} onChange={(e) => setNewCamp(e.target.value)}>{CAMP_ORDER.map((c) => <option key={c} value={c}>{CAMP[c].short}</option>)}</select>
+              <button type="button" className="btn sm primary" onClick={addNew}>加入</button>
+            </div>
+          )}
+          <label className="check small"><input type="checkbox" checked={isPool} onChange={(e) => togglePool(e.target.checked)} />隨機抽牌：放入比人數多的牌，隨機留下幾張不發</label>
+          {configs.map((c) => (
+            <div key={c.name} className="row between wrap inset" style={{ padding: '.4rem .7rem' }}>
+              <span className="bold" style={{ color: CAMP[campOf(c.name, customCamps)].color }}>{c.name}</span>
+              <span className="row wrap">
+                {[['guaranteed', '必發'], ...(isPool ? [['pool', '隨機']] : [])].map(([key, label]) => (
+                  <span key={key} className="row" style={{ gap: '.2rem' }}>
+                    {isPool && <span className="muted small">{label}</span>}
+                    <button type="button" className="icon-btn" aria-label={`${c.name} ${label} 減一`} onClick={() => change(c.name, key, -1)}>−</button>
+                    <b style={{ minWidth: 18, textAlign: 'center' }}>{c[key]}</b>
+                    <button type="button" className="icon-btn" aria-label={`${c.name} ${label} 加一`} onClick={() => change(c.name, key, 1)}>＋</button>
+                  </span>
+                ))}
               </span>
-            </label>
-          </div>
-
-          {/* 快捷加入卡牌區 */}
-          <div style={{ background: 'var(--bg-card)', padding: '1rem', borderRadius: '10px', border: '1px solid var(--border-color)' }}>
-            <div style={{ fontSize: '0.85rem', fontWeight: 'bold', marginBottom: '0.6rem' }}>點擊身分卡加入配置清單：</div>
-
-            <div style={{ marginBottom: '0.6rem' }}>
-              <span style={{ fontSize: '0.75rem', color: '#ef4444', fontWeight: 'bold' }}>🐺 狼人陣營：</span>
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem', marginTop: '0.2rem' }}>
-                {QUICK_ROLES.wolf.map((r) => (
-                  <button key={r} type="button" onClick={() => handleAddRole(r)} style={{ padding: '0.3rem 0.6rem', borderRadius: '6px', border: '1px solid #ef444460', background: 'rgba(239, 68, 68, 0.1)', color: '#ef4444', fontSize: '0.8rem', fontWeight: 'bold', cursor: 'pointer' }}>
-                    + {r}
-                  </button>
-                ))}
-              </div>
             </div>
-
-            <div style={{ marginBottom: '0.6rem' }}>
-              <span style={{ fontSize: '0.75rem', color: '#38bdf8', fontWeight: 'bold' }}>🛡️ 神職陣營：</span>
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem', marginTop: '0.2rem' }}>
-                {QUICK_ROLES.god.map((r) => (
-                  <button key={r} type="button" onClick={() => handleAddRole(r)} style={{ padding: '0.3rem 0.6rem', borderRadius: '6px', border: '1px solid #38bdf860', background: 'rgba(56, 189, 248, 0.1)', color: '#38bdf8', fontSize: '0.8rem', fontWeight: 'bold', cursor: 'pointer' }}>
-                    + {r}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div>
-              <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', fontWeight: 'bold' }}>👤 平民陣營：</span>
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem', marginTop: '0.2rem' }}>
-                {QUICK_ROLES.villager.map((r) => (
-                  <button key={r} type="button" onClick={() => handleAddRole(r)} style={{ padding: '0.3rem 0.6rem', borderRadius: '6px', border: '1px solid var(--border-color)', background: 'var(--bg-primary)', color: 'var(--text-main)', fontSize: '0.8rem', cursor: 'pointer' }}>
-                    + {r}
-                  </button>
-                ))}
-              </div>
-            </div>
-          </div>
-
-          {/* 打字加入任意特殊身分 */}
-          <div style={{ background: 'var(--bg-card)', padding: '0.8rem 1rem', borderRadius: '10px', border: '1px solid var(--border-color)' }}>
-            <form onSubmit={(e) => { e.preventDefault(); if (customRoleInput.trim()) { handleAddRole(customRoleInput.trim()); setCustomRoleInput(''); } }} style={{ display: 'flex', gap: '0.5rem' }}>
-              <input
-                type="text"
-                placeholder="輸入任意特殊自創身分（如：炸彈人、影子、攝夢人）"
-                value={customRoleInput}
-                onChange={(e) => setCustomRoleInput(e.target.value)}
-                style={{ flex: 1, padding: '0.6rem', borderRadius: '6px', border: '1px solid var(--border-color)', background: 'var(--bg-primary)', color: 'var(--text-main)', fontSize: '0.85rem' }}
-              />
-              <button type="submit" style={{ padding: '0.6rem 1rem', borderRadius: '6px', border: 'none', background: 'var(--accent)', color: '#fff', fontWeight: 'bold', fontSize: '0.85rem', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '0.2rem' }}>
-                <Plus size={15} /> 加入
-              </button>
-            </form>
+          ))}
+          <div className="row">
+            <input className="field grow" placeholder="版型名稱" value={saveName} onChange={(e) => setSaveName(e.target.value.slice(0, 20))} />
+            <button type="button" className="btn warn" disabled={!valid} onClick={store}><BookmarkPlus size={16} />存起來</button>
           </div>
         </div>
       )}
 
-      {/* 即時運算儀表板 */}
-      <div style={{ background: isConfigValid ? 'rgba(34, 197, 94, 0.1)' : 'rgba(239, 68, 68, 0.1)', padding: '0.9rem 1rem', borderRadius: '10px', border: `1px solid ${isConfigValid ? '#22c55e' : '#ef4444'}`, marginBottom: '1.2rem' }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.3rem' }}>
-          <span style={{ fontWeight: 'bold', fontSize: '0.95rem', color: isConfigValid ? '#22c55e' : '#ef4444' }}>
-            {isPoolModeEnabled ? '🔀 備選卡池抽卡模式運算中：' : '常規固定發牌模式：'}
-          </span>
-          <span style={{ fontSize: '0.85rem', fontWeight: 'bold' }}>
-            候選卡牌總計：{totalCards} 張（對局 {totalSeats} 人）
-          </span>
-        </div>
-
-        {isPoolModeEnabled ? (
-          <div style={{ fontSize: '0.8rem', color: 'var(--text-main)', lineHeight: '1.6' }}>
-            <div>📌 <strong>固定必發</strong>：{totalGuaranteed} 席 {totalGuaranteed > totalSeats ? '（❌ 超過對局人數，無法發放！）' : `（還需從備選池盲抽 ${neededFromPool} 席）`}</div>
-            <div>🎲 <strong>非固定備選池</strong>：共 {totalPool} 張中盲抽 <strong>{neededFromPool}</strong> 張 {totalPool < neededFromPool ? '（❌ 備選池卡牌數量不足！）' : '（✅ 數量充足）'}</div>
-          </div>
-        ) : (
-          <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
-            {totalCards === totalSeats
-              ? '✅ 卡牌總數剛好等於人數，點擊下方按鈕即可隨機洗牌開局！'
-              : totalCards > totalSeats
-              ? `💡 卡牌總數 (${totalCards}) 超過人數 (${totalSeats})！請勾選上方「特殊模式」啟用固定／非固定抽取，或減少卡牌。`
-              : `⚠️ 卡牌總數 (${totalCards}) 尚不足人數 (${totalSeats})，請繼續加入身分！`}
-          </div>
-        )}
+      <div className="card stack" style={{ borderColor: valid ? 'var(--ok)' : 'var(--danger)' }}>
+        <div className="row between wrap"><span className="bold">{pick.name || '自訂配置'}</span><span className={`small bold ${valid ? 'ok' : 'danger'}`}>{status}</span></div>
+        <RoleGroups roles={configs.flatMap((c) => many(c.name, c.guaranteed + c.pool))} custom={customCamps} onRole={onRole} />
+        {pick.note && <p className="warn small">{pick.note}</p>}
+        {chosenBoard?.notices.length > 0 && <details><summary className="small">注意事項（{chosenBoard.notices.length}）</summary><ul className="list">{chosenBoard.notices.map((n) => <li key={n}>{n}</li>)}</ul></details>}
+        {chosenBoard && <HandbookLink href={boardLink(chosenBoard.name)}>在社團手冊開啟</HandbookLink>}
+        {state.isDualRole && <p className="muted small">平民有 2 張以上時，會保證至少一人拿到兩張平民。</p>}
       </div>
-
-      {/* 各身分數量調整清單 */}
-      <div style={{ background: 'var(--bg-primary)', padding: '1rem', borderRadius: '12px', border: '1px solid var(--border-color)', marginBottom: '1.5rem' }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.8rem' }}>
-          <span style={{ fontSize: '0.9rem', fontWeight: 'bold' }}>身分配置清單：</span>
-          {roleConfigs.length > 0 && (
-            <button type="button" onClick={() => setRoleConfigs([])} style={{ background: 'transparent', border: 'none', color: '#ef4444', fontSize: '0.8rem', cursor: 'pointer' }}>
-              清空清單
-            </button>
-          )}
-        </div>
-
-        {roleConfigs.length > 0 ? (
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))', gap: '0.7rem' }}>
-            {roleConfigs.map((item, idx) => {
-              const isWolf = item.name.includes('狼');
-              return (
-                <div
-                  key={item.name}
-                  style={{
-                    background: 'var(--bg-card)',
-                    padding: '0.8rem',
-                    borderRadius: '8px',
-                    border: isWolf ? '1px solid #ef444450' : '1px solid var(--border-color)',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: '0.5rem'
-                  }}
-                >
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <span style={{ fontWeight: 'bold', fontSize: '1rem', color: isWolf ? '#ef4444' : 'var(--text-main)' }}>
-                      {item.name}
-                    </span>
-                    <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
-                      合計：<strong>{item.guaranteed + item.pool}</strong> 張
-                    </span>
-                  </div>
-
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '0.3rem' }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: 'var(--bg-primary)', padding: '0.3rem 0.5rem', borderRadius: '6px' }}>
-                      <span style={{ fontSize: '0.8rem', fontWeight: 'bold', color: '#22c55e' }}>📌 固定必發：</span>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.3rem' }}>
-                        <button type="button" onClick={() => handleUpdateRoleCount(idx, 'guaranteed', -1)} style={{ width: '24px', height: '24px', borderRadius: '4px', border: '1px solid var(--border-color)', background: 'var(--bg-card)', color: 'var(--text-main)', cursor: 'pointer' }}>-</button>
-                        <span style={{ minWidth: '24px', textAlign: 'center', fontWeight: 'bold', fontSize: '0.9rem' }}>{item.guaranteed}</span>
-                        <button type="button" onClick={() => handleUpdateRoleCount(idx, 'guaranteed', 1)} style={{ width: '24px', height: '24px', borderRadius: '4px', border: '1px solid var(--border-color)', background: 'var(--bg-card)', color: 'var(--text-main)', cursor: 'pointer' }}>+</button>
-                      </div>
-                    </div>
-
-                    {isPoolModeEnabled && (
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: 'var(--bg-primary)', padding: '0.3rem 0.5rem', borderRadius: '6px' }}>
-                        <span style={{ fontSize: '0.8rem', fontWeight: 'bold', color: '#eab308' }}>🎲 非固定備選：</span>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.3rem' }}>
-                          <button type="button" onClick={() => handleUpdateRoleCount(idx, 'pool', -1)} style={{ width: '24px', height: '24px', borderRadius: '4px', border: '1px solid var(--border-color)', background: 'var(--bg-card)', color: 'var(--text-main)', cursor: 'pointer' }}>-</button>
-                          <span style={{ minWidth: '24px', textAlign: 'center', fontWeight: 'bold', fontSize: '0.9rem' }}>{item.pool}</span>
-                          <button type="button" onClick={() => handleUpdateRoleCount(idx, 'pool', 1)} style={{ width: '24px', height: '24px', borderRadius: '4px', border: '1px solid var(--border-color)', background: 'var(--bg-card)', color: 'var(--text-main)', cursor: 'pointer' }}>+</button>
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        ) : (
-          <div style={{ textAlign: 'center', color: 'var(--text-muted)', fontSize: '0.85rem', padding: '1.5rem 0' }}>
-            尚未添加任何身分卡牌，請在上方點擊「常見推薦板型」或點選快捷身分！
-          </div>
-        )}
-      </div>
-
-      {/* 儲存自訂板型 */}
-      <div style={{ background: 'var(--bg-card)', padding: '0.8rem 1rem', borderRadius: '10px', border: '1px solid #eab30850', display: 'flex', gap: '0.5rem', alignItems: 'center', marginBottom: '1.5rem' }}>
-        <input
-          type="text"
-          placeholder="為這套板型命名（儲存後方便下次直接套用）"
-          value={customBoardName}
-          onChange={(e) => setCustomBoardName(e.target.value)}
-          style={{ flex: 1, padding: '0.55rem 0.8rem', borderRadius: '6px', border: '1px solid var(--border-color)', background: 'var(--bg-primary)', color: 'var(--text-main)', fontSize: '0.85rem' }}
-        />
-        <button
-          type="button"
-          onClick={handleSaveToLocalStorage}
-          style={{ padding: '0.55rem 0.9rem', borderRadius: '6px', border: '1px solid #eab308', background: 'rgba(234, 179, 8, 0.15)', color: '#eab308', fontWeight: 'bold', fontSize: '0.85rem', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '0.3rem', whiteSpace: 'nowrap' }}
-        >
-          <BookmarkPlus size={15} /> 儲存為我的常用板型
-        </button>
-      </div>
-
-      {/* 底部導航按鈕 */}
-      <div style={{ display: 'flex', gap: '0.8rem' }}>
-        <button
-          type="button"
-          onClick={onBack}
-          style={{ flex: 1, padding: '0.9rem', borderRadius: '8px', border: '1px solid var(--border-color)', background: 'transparent', color: 'var(--text-main)', cursor: 'pointer' }}
-        >
-          返回大廳
-        </button>
-        <button
-          type="button"
-          disabled={!isConfigValid}
-          onClick={handleProceedDraft}
-          style={{
-            flex: 2,
-            padding: '0.9rem',
-            borderRadius: '8px',
-            border: 'none',
-            background: isConfigValid ? 'var(--accent)' : 'var(--border-color)',
-            color: '#fff',
-            fontWeight: 'bold',
-            fontSize: '1rem',
-            cursor: isConfigValid ? 'pointer' : 'not-allowed',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            gap: '0.4rem'
-          }}
-        >
-          <CheckCircle size={18} />
-          {isConfigValid
-            ? (isPoolModeEnabled ? '抽取備選並隨機發放草稿' : '隨機洗牌並生成預覽草稿')
-            : '配置條件尚未滿足'}
-        </button>
+      <div className="row">
+        <button type="button" className="btn" onClick={onBack}>返回</button>
+        <button type="button" className="btn primary big grow" disabled={!valid} onClick={dealNow}>隨機發牌（先預覽）</button>
       </div>
     </div>
   );

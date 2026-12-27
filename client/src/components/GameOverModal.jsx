@@ -1,102 +1,30 @@
-import { Trophy, Skull, Crown, RotateCcw, X } from 'lucide-react';
+import { Trophy, Crown } from 'lucide-react';
+import { Modal } from './ui';
+import { CAMP, campOf } from '../lib/handbook';
+import ReportBox from './ReportBox';
 
-export default function GameOverModal({
-  isOpen,
-  onClose,
-  gameResult,
-  allRoles,
-  seats,
-  playerStatus,
-  sheriffSeat,
-  isHost,
-  onResetToLobby
-}) {
-  if (!isOpen || !gameResult) return null;
+const TITLE = { good: '好人陣營獲勝', wolves: '狼人陣營獲勝', third: '第三方陣營獲勝' };
+const TONE = { good: 'ok', wolves: 'danger', third: 'accent' };
 
-  const isWolvesWin = gameResult.winner === 'wolves';
-
+export default function GameOverModal({ onClose, state, onReset }) {
+  const { gameResult: g, seats, playerStatus, sheriffSeat, roleCamps } = state;
   return (
-    <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.92)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '1rem', zIndex: 200 }}>
-      <div style={{ background: 'var(--bg-card)', padding: '1.8rem', borderRadius: '16px', width: '100%', maxWidth: '560px', border: isWolvesWin ? '2px solid #ef4444' : '2px solid #22c55e', position: 'relative', maxHeight: '90vh', overflowY: 'auto', textAlign: 'center' }}>
-        
-        <button onClick={onClose} style={{ position: 'absolute', top: '1rem', right: '1rem', background: 'transparent', border: 'none', color: 'var(--text-muted)', cursor: 'pointer' }}>
-          <X size={22} />
-        </button>
-
-        {isWolvesWin ? (
-          <Skull size={60} color="#ef4444" style={{ margin: '0 auto 0.5rem', animation: 'bounce 1s infinite' }} />
-        ) : (
-          <Trophy size={60} color="#eab308" style={{ margin: '0 auto 0.5rem', animation: 'bounce 1s infinite' }} />
-        )}
-
-        <h2 style={{ fontSize: '1.8rem', color: isWolvesWin ? '#ef4444' : '#22c55e', marginBottom: '0.4rem' }}>
-          {isWolvesWin ? '🐺 狼人陣營 獲勝！' : '🛡️ 好人陣營 獲勝！'}
-        </h2>
-        <p style={{ color: 'var(--text-muted)', fontSize: '0.95rem', marginBottom: '1.5rem' }}>
-          {gameResult.reason}
-        </p>
-
-        <div style={{ textAlign: 'left', background: 'var(--bg-primary)', padding: '1rem', borderRadius: '12px', border: '1px solid var(--border-color)', marginBottom: '1.5rem' }}>
-          <div style={{ fontSize: '0.9rem', fontWeight: 'bold', marginBottom: '0.8rem', color: 'var(--text-muted)' }}>
-            📜 全場真實身分復盤總表：
-          </div>
-
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: '0.5rem' }}>
-            {Object.entries(allRoles).map(([seatNum, role]) => {
-              const isAlive = playerStatus[seatNum]?.isAlive;
-              const isSheriff = Number(seatNum) === Number(sheriffSeat);
-              const isWolf = role.includes('狼');
-
-              return (
-                <div
-                  key={seatNum}
-                  style={{
-                    padding: '0.6rem',
-                    borderRadius: '8px',
-                    background: 'var(--bg-card)',
-                    border: isAlive ? '1px solid var(--border-color)' : '1px solid #ef444450',
-                    opacity: isAlive ? 1 : 0.65
-                  }}
-                >
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-                    <span>{seatNum} 號 {seats[seatNum] ? `(${seats[seatNum].nickname})` : ''}</span>
-                    {isSheriff && <Crown size={12} color="#eab308" />}
-                  </div>
-                  <div style={{ fontWeight: 'bold', fontSize: '1rem', color: isWolf ? '#ef4444' : 'var(--accent)', margin: '0.2rem 0' }}>
-                    {role}
-                  </div>
-                  <div style={{ fontSize: '0.7rem', color: isAlive ? '#22c55e' : '#ef4444', fontWeight: 'bold' }}>
-                    {isAlive ? '✓ 存活至局終' : '✗ 已倒牌出局'}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-
-        {isHost && (
-          <button
-            onClick={onResetToLobby}
-            style={{
-              width: '100%',
-              padding: '0.9rem',
-              borderRadius: '10px',
-              border: 'none',
-              background: 'var(--accent)',
-              color: '#fff',
-              fontSize: '1rem',
-              fontWeight: 'bold',
-              cursor: 'pointer',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              gap: '0.4rem'
-            }}
-          >
-            <RotateCcw size={18} /> 結束對局並返回大廳
-          </button>
-        )}
+    <Modal title="對局結束" icon={<Trophy size={20} className="warn" />} onClose={onClose} z={170}
+      footer={onReset ? <button type="button" className="btn primary" onClick={onReset}>回到大廳，準備下一局</button> : <button type="button" className="btn" onClick={onClose}>關閉</button>}>
+      <div className="center-text">
+        <h2 className={TONE[g.winner]}>{TITLE[g.winner]}</h2>
+        {g.reason && <p className="muted small" style={{ marginTop: '.3rem' }}>{g.reason}</p>}
       </div>
-    </div>
+      <div className="grid3">
+        {Object.entries(g.allRoles).map(([s, role]) => (
+          <div key={s} className={`tile ${playerStatus[s]?.isAlive ? '' : 'out'}`}>
+            <span className="sub ellipsis">{s} 號 {seats[s]?.nickname || ''} {Number(s) === sheriffSeat && <Crown size={11} className="warn" />}</span>
+            <span style={{ color: CAMP[campOf(role.split('＋')[0], roleCamps)].color }}>{role}</span>
+            <span className="sub">{playerStatus[s]?.isAlive ? '存活' : '出局'}</span>
+          </div>
+        ))}
+      </div>
+      {onReset && <ReportBox state={state} />}
+    </Modal>
   );
 }

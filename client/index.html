@@ -1,13 +1,28 @@
 <!doctype html>
-<html lang="en">
+<html lang="zh-Hant">
   <head>
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>client</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#0f172a" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <style>body { background: #0f172a; }</style>
+    <title>狼人殺輔助程式</title>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root"><p id="boot" style="margin:40vh 1.5rem 0;text-align:center;font:700 16px/1.7 sans-serif;color:#94a3b8">載入中…</p></div>
+    <script>
+      // 程式還沒跑起來前的提示，避免只看到空白或全黑畫面
+      (function () {
+        function tell(text) { var el = document.getElementById('boot'); if (el) el.textContent = text; }
+        window.addEventListener('error', function (e) {
+          var file = e.target && (e.target.src || e.target.href);
+          if (file && e.target.tagName !== 'SCRIPT') return;
+          tell('載入失敗，請重新整理。' + (file ? '（程式檔下載不到）' : '（' + (e.message || '不明原因') + '）'));
+        }, true);
+        setTimeout(function () { tell('載入比較久，請確認網路，或重新整理再試一次。'); }, 12000);
+      })();
+    </script>
     <script type="module" src="/src/main.jsx"></script>
   </body>
 </html>

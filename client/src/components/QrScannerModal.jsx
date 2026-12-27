@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Html5Qrcode } from 'html5-qrcode';
 import { Camera, X } from 'lucide-react';
 
@@ -31,7 +31,7 @@ export default function QrScannerModal({ isOpen, onClose, onScanSuccess }) {
             }).catch(() => {
               onScanSuccess(decodedText);
             });
-          } catch (e) {
+          } catch {
             onScanSuccess(decodedText);
           }
         },
@@ -39,7 +39,7 @@ export default function QrScannerModal({ isOpen, onClose, onScanSuccess }) {
           // 逐幀掃描未匹配時靜默忽略
         }
       )
-      .catch((err) => {
+      .catch(() => {
         setErrorText('無法啟動相機，請確認已允許瀏覽器相機使用權限。');
       });
 
@@ -47,7 +47,7 @@ export default function QrScannerModal({ isOpen, onClose, onScanSuccess }) {
       if (scannerRef.current) {
         try {
           scannerRef.current.stop().then(() => scannerRef.current.clear()).catch(() => {});
-        } catch (e) {}
+        } catch { /* 相機已經關閉 */ }
       }
     };
   }, [isOpen]);
@@ -67,7 +67,7 @@ export default function QrScannerModal({ isOpen, onClose, onScanSuccess }) {
 
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.4rem', marginBottom: '0.8rem' }}>
           <Camera size={20} color="var(--accent)" />
-          <h3 style={{ fontSize: '1.1rem' }}>對準法官端 QR Code</h3>
+          <h3 style={{ fontSize: '1.1rem' }}>對準法官的 QR 碼</h3>
         </div>
 
         {errorText ? (
@@ -81,7 +81,7 @@ export default function QrScannerModal({ isOpen, onClose, onScanSuccess }) {
         )}
 
         <p style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginTop: '0.8rem' }}>
-          掃描成功後將自動填入房號與密碼進房
+          掃描成功後會自動填入房號與密碼
         </p>
 
         <button
