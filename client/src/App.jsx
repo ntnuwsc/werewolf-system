@@ -54,6 +54,8 @@ export default function App() {
   const [winRule, setWinRule] = useState('side_kill');
   const [enableSubstitute, setEnableSubstitute] = useState(false); // ⭐️ 預設關閉頂替功能
   const [isSimpleMode, setIsSimpleMode] = useState(true); // ⭐️ 預設開啟極簡主持模式
+  const [isDualRole, setIsDualRole] = useState(false); // ⭐️ 雙身份扣命模式開關
+  const [playerDualRoles, setPlayerDualRoles] = useState({}); // 儲存全場雙身分狀態
 
   // 對局身分與存活狀態
   const [roleInputs, setRoleInputs] = useState([]);
@@ -119,6 +121,10 @@ export default function App() {
 
   // 玩家專屬狀態
   const [myRole, setMyRole] = useState(null);
+  // ⭐️ 雙身份序位與扣命專屬狀態
+  const [dualRoleOrder, setDualRoleOrder] = useState([]); // [role1, role2]
+  const [isDualOrderLocked, setIsDualOrderLocked] = useState(false);
+  const [orderCountdown, setOrderCountdown] = useState(30);
   const [isRevealing, setIsRevealing] = useState(false);
   const [boardConfig, setBoardConfig] = useState([]);
   const [showConfigModal, setShowConfigModal] = useState(false);
@@ -132,6 +138,43 @@ export default function App() {
   const [defaultDuration, setDefaultDuration] = useState(90);
   const [isTimerActive, setIsTimerActive] = useState(false);
   const timerRef = useRef(null);
+
+  // ⭐️ 雙身份手動鎖定函式
+  const handleLockDualRoles = (finalRoles) => {
+    setIsDualOrderLocked(true);
+    socket.emit('player:lock_role_order', {
+      roomCode,
+      playerToken,
+      orderedRoles: finalRoles
+    });
+    playSound(650, 'triangle', 0.15);
+  };
+
+  // ⭐️ 雙身份 30 秒超時自動強制鎖定
+  useEffect(() => {
+    if (view === 'player_game' && roomData?.isDualRole && !isDualOrderLocked && orderCountdown > 0) {
+      const cdTimer = setInterval(() => {
+        setOrderCountdown((prev) => {
+          if (prev <= 1) {
+            clearInterval(cdTimer);
+            handleLockDualRoles(dualRoleOrder);
+            return 0;
+          }
+          return prev - 1;
+        });
+      }, 1000);
+      return () => clearInterval(cdTimer);
+    }
+  }, [view, isDualOrderLocked, orderCountdown, dualRoleOrder, roomData]);
+
+  // ⭐️ 法官端手動扣命函式
+  const handleDeductLife = (seatNum) => {
+    const p = playerDualRoles[seatNum];
+    if (!p) return;
+    if (window.confirm(`確定要扣除【 ${seatNum} 號 】一條命嗎？\n第一身分（${p.roles[0]}）將倒牌，第二身分（${p.roles[1]}）將正式甦醒！`)) {
+      socket.emit('host:deduct_player_life', { roomCode, hostToken, seatNumber: seatNum });
+    }
+  };
 
   const playSound = (freq = 440, type = 'sine', duration = 0.12) => {
     try {
@@ -342,6 +385,36 @@ export default function App() {
 
     socket.on('player:your_role', ({ role, seatNumber }) => { setMyRole(role); setMySeat(seatNumber); });
 
+    // ⭐️ 接收雙身份發牌
+    socket.on('player:your_dual_roles', ({ seatNumber, roles }) => {
+      setMySeat(seatNumber);
+      setDualRoleOrder(roles);
+      setIsDualOrderLocked(false);
+      setOrderCountdown(30);
+      playSound(580, 'sine', 0.2);
+    });
+
+    // ⭐️ 接收自己扣命通知
+    socket.on('player:life_lost', ({ remainingLives, activeRole }) => {
+      setMyRole(activeRole);
+      triggerVibration([200, 100, 200]);
+      playSound(220, 'sawtooth', 0.5);
+      alert(`⚠️ 您的第一身分已倒牌！目前第二身分【 ${activeRole} 】已正式甦醒生效！`);
+    });
+
+    // ⭐️ 法官端同步全場雙身份狀態
+    socket.on('host:dual_roles_updated', ({ playerDualRoles: duals, draftRoles: drafts }) => {
+      setPlayerDualRoles(duals || {});
+      setDraftRoles(drafts || {});
+    });
+
+    // ⭐️ 全域扣命事件
+    socket.on('game:life_deducted', ({ seatNumber, remainingLives, playerDualRoles: duals, playerStatus: status }) => {
+      setPlayerDualRoles(duals || {});
+      setPlayerStatus(status || {});
+      playSound(300, 'sawtooth', 0.2);
+    });
+
     socket.on('host:game_active', ({ finalRoles, undrawnRoles: undrawn, playerStatus: status, sheriffSeat: sh, voteHistory: hist, enableSubstitute: sub, isSimpleMode: simple }) => {
       setDraftRoles(finalRoles); setUndrawnRoles(undrawn || []); setPlayerStatus(status || {}); setSheriffSeat(sh || null); setSheriffElectionDone(false);
       setVoteHistory(hist || []); setGamePhase('day'); setExplodedBanner(null); setDawnBanner(null); setSheriffElectionBanner(false);
@@ -488,6 +561,10 @@ export default function App() {
       socket.off('error:message');
       socket.off('host:substitute_success');
       socket.off('host:mode_updated'); // ⭐️ 清理解綁
+      socket.off('player:your_dual_roles');
+      socket.off('player:life_lost');
+      socket.off('host:dual_roles_updated');
+      socket.off('game:life_deducted');
     };
   }, [defaultDuration]);
 
@@ -527,7 +604,8 @@ export default function App() {
       enableSheriff,
       winRule,
       enableSubstitute,
-      isSimpleMode // ⭐️ 傳入模式選擇
+      isSimpleMode,
+      isDualRole // ⭐️ 傳入雙身份設定
     });
   };
 
@@ -905,6 +983,19 @@ export default function App() {
           </div>
           <div style={{ background: 'var(--bg-card)', padding: '0.8rem 1rem', borderRadius: '8px', border: '1px solid var(--border-color)' }}>
             <label style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', cursor: 'pointer', fontWeight: 'bold' }}>
+              <input
+                type="checkbox"
+                checked={isDualRole}
+                onChange={(e) => setIsDualRole(e.target.checked)}
+                style={{ width: '16px', height: '16px' }}
+              />
+              <span style={{ color: isDualRole ? '#eab308' : 'var(--text-main)' }}>
+                🎭 啟用【雙身份・序位扣命模式】（一人雙牌／兩條命／查驗當前身分）
+              </span>
+            </label>
+          </div>
+          <div style={{ background: 'var(--bg-card)', padding: '0.8rem 1rem', borderRadius: '8px', border: '1px solid var(--border-color)' }}>
+            <label style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', cursor: 'pointer', fontWeight: 'bold' }}>
               <input type="checkbox" checked={enableSheriff} onChange={(e) => setEnableSheriff(e.target.checked)} style={{ width: '16px', height: '16px' }} />
               <Award size={16} color="#eab308" /><span>啟用警長競選（警徽）</span>
             </label>
@@ -1045,25 +1136,99 @@ export default function App() {
                 ))}
               </div>
             </div>
+                ) : roomData?.isDualRole && !isDualOrderLocked ? (
+            /* ⭐️ 雙身份開局：30 秒序位排定面板 */
+            <div style={{ background: 'var(--bg-card)', border: '2px solid #eab308', borderRadius: '16px', padding: '1.2rem', margin: 'auto 0', textAlign: 'center' }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.4rem', color: '#eab308', fontWeight: 'bold', marginBottom: '0.3rem' }}>
+                <Sparkles size={20} />
+                <span style={{ fontSize: '1.1rem' }}>排定您的雙身份序位</span>
+              </div>
+              <div style={{ fontSize: '0.85rem', color: orderCountdown <= 5 ? '#ef4444' : 'var(--text-muted)', fontWeight: 'bold', marginBottom: '1rem' }}>
+                ⏳ 剩餘思考時間：{orderCountdown} 秒（超時將自動鎖定）
+              </div>
+
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.6rem', marginBottom: '1.2rem' }}>
+                {/* 第一身份（主命） */}
+                <div style={{ flex: 1, padding: '0.8rem 0.4rem', borderRadius: '10px', background: 'rgba(34, 197, 94, 0.12)', border: '2px solid #22c55e' }}>
+                  <span style={{ fontSize: '0.75rem', color: '#22c55e', fontWeight: 'bold' }}>1st 主命 (生效中)</span>
+                  <div style={{ fontSize: '1.15rem', fontWeight: 'bold', marginTop: '0.3rem', color: (dualRoleOrder[0] || '').includes('狼') ? '#ef4444' : 'var(--text-main)' }}>
+                    {dualRoleOrder[0] || '身分 A'}
+                  </div>
+                </div>
+
+                {/* 對調按鈕 */}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDualRoleOrder((prev) => [prev[1], prev[0]]);
+                    playSound(480, 'sine', 0.08);
+                  }}
+                  style={{ padding: '0.6rem', borderRadius: '50%', border: '1px solid var(--border-color)', background: 'var(--bg-primary)', color: 'var(--text-main)', cursor: 'pointer' }}
+                  title="對調第一與第二身分"
+                >
+                  <Shuffle size={18} />
+                </button>
+
+                {/* 第二身份（底命） */}
+                <div style={{ flex: 1, padding: '0.8rem 0.4rem', borderRadius: '10px', background: 'var(--bg-primary)', border: '2px dashed var(--border-color)', opacity: 0.85 }}>
+                  <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', fontWeight: 'bold' }}>2nd 底命 (待甦醒)</span>
+                  <div style={{ fontSize: '1.15rem', fontWeight: 'bold', marginTop: '0.3rem', color: (dualRoleOrder[1] || '').includes('狼') ? '#ef4444' : 'var(--text-main)' }}>
+                    {dualRoleOrder[1] || '身分 B'}
+                  </div>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => handleLockDualRoles(dualRoleOrder)}
+                style={{ width: '100%', padding: '0.85rem', borderRadius: '10px', border: 'none', background: '#eab308', color: '#000', fontWeight: 'bold', fontSize: '1rem', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.4rem' }}
+              >
+                <Lock size={18} /> 確認並鎖定此順序
+              </button>
+            </div>
           ) : (
+            /* 常規防窺長按看牌面板（支援雙身份展示） */
             <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '1.5rem', margin: 'auto 0' }}>
-              <div style={{ width: '240px', height: '180px', borderRadius: '16px', border: '2px dashed var(--border-color)', background: isRevealing ? 'var(--bg-card)' : 'transparent', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', padding: '1rem', textAlign: 'center' }}>
+              <div style={{ width: '260px', height: '190px', borderRadius: '16px', border: '2px dashed var(--border-color)', background: isRevealing ? 'var(--bg-card)' : 'transparent', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', padding: '1rem', textAlign: 'center' }}>
                 {isRevealing ? (
-                  <>
-                    <Sparkles size={32} color="var(--accent)" style={{ marginBottom: '0.5rem' }} />
-                    <span style={{ fontSize: '0.9rem', color: 'var(--text-muted)' }}>您的真實身分</span>
-                    <h2 style={{ fontSize: '2rem', color: 'var(--accent)', margin: '0.4rem 0' }}>{myRole}</h2>
-                    <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>放開手指立即隱藏</span>
-                  </>
+                  roomData?.isDualRole ? (
+                    <>
+                      <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>雙身份配置情報</span>
+                      <div style={{ marginTop: '0.4rem' }}>
+                        <div style={{ fontSize: '0.75rem', color: '#22c55e', fontWeight: 'bold' }}>
+                          ● 目前活著的生效身分：
+                        </div>
+                        <h2 style={{ fontSize: '1.6rem', color: 'var(--accent)', margin: '0.1rem 0 0.4rem' }}>
+                          {myRole || dualRoleOrder[0]}
+                        </h2>
+                        <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
+                          底牌備用身分：<strong>{dualRoleOrder[1]}</strong>
+                        </div>
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <Sparkles size={32} color="var(--accent)" style={{ marginBottom: '0.5rem' }} />
+                      <span style={{ fontSize: '0.9rem', color: 'var(--text-muted)' }}>您的真實身分</span>
+                      <h2 style={{ fontSize: '2rem', color: 'var(--accent)', margin: '0.4rem 0' }}>{myRole}</h2>
+                      <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>放開手指立即隱藏</span>
+                    </>
+                  )
                 ) : (
                   <>
                     <Eye size={36} color="var(--text-muted)" style={{ marginBottom: '0.8rem' }} />
-                    <span style={{ fontSize: '0.95rem', color: 'var(--text-muted)' }}>身分已遮蓋</span>
+                    <span style={{ fontSize: '0.95rem', color: 'var(--text-muted)' }}>身分已防窺遮蓋</span>
                     <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)', marginTop: '0.2rem' }}>長按下方按鍵顯現</span>
                   </>
                 )}
               </div>
-              <button onMouseDown={() => setIsRevealing(true)} onMouseUp={() => setIsRevealing(false)} onTouchStart={() => setIsRevealing(true)} onTouchEnd={() => setIsRevealing(false)} style={{ width: '100%', maxWidth: '280px', padding: '1.2rem', borderRadius: '14px', border: 'none', background: isRevealing ? 'var(--accent-hover)' : 'var(--accent)', color: '#fff', fontSize: '1.1rem', fontWeight: 'bold', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.6rem' }}>
+              <button
+                onMouseDown={() => setIsRevealing(true)}
+                onMouseUp={() => setIsRevealing(false)}
+                onTouchStart={() => setIsRevealing(true)}
+                onTouchEnd={() => setIsRevealing(false)}
+                style={{ width: '100%', maxWidth: '280px', padding: '1.2rem', borderRadius: '14px', border: 'none', background: isRevealing ? 'var(--accent-hover)' : 'var(--accent)', color: '#fff', fontSize: '1.1rem', fontWeight: 'bold', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.6rem', touchAction: 'none' }}
+              >
                 <Eye size={20} /> 長按查看身分
               </button>
             </div>
@@ -1696,13 +1861,14 @@ export default function App() {
               const isOnline = Boolean(occupant && occupant.socketId);
               const isAlive = playerStatus[seatNum]?.isAlive;
               const isSheriff = Number(sheriffSeat) === Number(seatNum);
+              const dual = playerDualRoles[seatNum]; // ⭐️ 讀取該座位之雙身份資料
 
               return (
                 <div
                   key={seatNum}
                   onClick={() => setConfirmToggleSeat(seatNum)}
                   style={{
-                    padding: '0.8rem 0.5rem',
+                    padding: '0.7rem 0.4rem',
                     borderRadius: '8px',
                     border: isAlive ? (isSheriff ? '2px solid #eab308' : '1px solid var(--border-color)') : '1px solid #ef4444',
                     background: isAlive ? 'var(--bg-card)' : 'rgba(239, 68, 68, 0.1)',
@@ -1711,6 +1877,7 @@ export default function App() {
                     position: 'relative'
                   }}
                 >
+                  {/* 網路連線燈 */}
                   <div style={{ position: 'absolute', top: '6px', left: '6px', display: 'flex', alignItems: 'center' }}>
                     <span
                       title={occupant ? (isOnline ? '手機連線良好' : '手機暫時中斷連線') : '空位'}
@@ -1724,12 +1891,14 @@ export default function App() {
                     />
                   </div>
 
+                  {/* 警長標記 */}
                   {isSheriff && (
                     <span style={{ position: 'absolute', top: '4px', right: '6px', color: '#eab308', display: 'flex', alignItems: 'center', gap: '0.1rem', fontSize: '0.7rem', fontWeight: 'bold' }}>
                       <Crown size={12} /> 警長
                     </span>
                   )}
 
+                  {/* 號碼與暱稱列 */}
                   <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.3rem' }}>
                     <span>{seatNum} 號 {occupant ? `· ${occupant.nickname}` : '· 空位'}</span>
                     {(roomData?.enableSubstitute || enableSubstitute) && (
@@ -1756,12 +1925,56 @@ export default function App() {
                       </button>
                     )}
                   </div>
-                  <div style={{ fontSize: '1.1rem', fontWeight: 'bold', color: isAlive ? 'var(--accent)' : '#ef4444', margin: '0.3rem 0' }}>
-                    {roleName}
-                  </div>
-                  <div style={{ fontSize: '0.75rem', fontWeight: 'bold', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.2rem', color: isAlive ? '#22c55e' : '#ef4444' }}>
-                    {isAlive ? <Heart size={12} /> : <Skull size={12} />}
-                    {isAlive ? '存活' : '倒牌（出局）'}
+
+                  {/* ⭐️ 身分名稱：雙身份顯示兩行，單身分顯示原本大字 */}
+                  {roomData?.isDualRole && dual ? (
+                    <div style={{ margin: '0.35rem 0', display: 'flex', flexDirection: 'column', gap: '0.2rem' }}>
+                      <div style={{ fontSize: '0.85rem', fontWeight: 'bold', color: dual.activeIndex === 0 ? '#22c55e' : '#64748b', textDecoration: dual.lives < 2 ? 'line-through' : 'none' }}>
+                        1st: {dual.roles[0]} {dual.lives < 2 && '✗'}
+                      </div>
+                      <div style={{ fontSize: '0.85rem', fontWeight: 'bold', color: dual.activeIndex === 1 && dual.lives > 0 ? '#22c55e' : 'var(--text-muted)' }}>
+                        2nd: {dual.roles[1]} {dual.activeIndex === 1 && dual.lives > 0 && '✓'}
+                      </div>
+                    </div>
+                  ) : (
+                    <div style={{ fontSize: '1.1rem', fontWeight: 'bold', color: isAlive ? 'var(--accent)' : '#ef4444', margin: '0.3rem 0' }}>
+                      {roleName}
+                    </div>
+                  )}
+
+                  {/* ⭐️ 存活狀態與扣命操作按鍵 */}
+                  <div style={{ fontSize: '0.75rem', fontWeight: 'bold', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.3rem', color: isAlive ? '#22c55e' : '#ef4444' }}>
+                    {roomData?.isDualRole && dual ? (
+                      <>
+                        <span>殘命: {dual.lives}/2</span>
+                        {dual.lives === 2 && isAlive && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation(); // 阻止觸發生死彈窗
+                              handleDeductLife(seatNum);
+                            }}
+                            style={{
+                              padding: '0.15rem 0.4rem',
+                              borderRadius: '4px',
+                              border: '1px solid #ef4444',
+                              background: 'rgba(239, 68, 68, 0.15)',
+                              color: '#ef4444',
+                              fontSize: '0.7rem',
+                              fontWeight: 'bold',
+                              cursor: 'pointer'
+                            }}
+                          >
+                            💔 扣一命
+                          </button>
+                        )}
+                      </>
+                    ) : (
+                      <>
+                        {isAlive ? <Heart size={12} /> : <Skull size={12} />}
+                        <span>{isAlive ? '存活' : '倒牌（出局）'}</span>
+                      </>
+                    )}
                   </div>
                 </div>
               );

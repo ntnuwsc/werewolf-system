@@ -97,31 +97,35 @@ function executeDraft(room, roles, poolConfig) {
   };
 }
 
-// 核心勝負判定函式（屠邊 / 屠城）
+// 核心勝負判定函式（支援雙身份扣命）
 function checkWinCondition(room) {
   if (!room || room.status !== 'in-game') return null;
-
   let aliveWolves = 0;
   let aliveGods = 0;
   let aliveVillagers = 0;
-
   for (let i = 1; i <= room.totalSeats; i++) {
-    const isAlive = room.playerStatus[i]?.isAlive;
-    if (!isAlive) continue;
+    const status = room.playerStatus[i];
+    if (!status || !status.isAlive) continue;
 
-    const role = room.draftRoles[i] || '';
-    if (role.includes('狼')) {
+    // 取得目前生效的身分
+    let currentRole = '';
+    if (room.isDualRole && room.playerDualRoles && room.playerDualRoles[i]) {
+      const p = room.playerDualRoles[i];
+      currentRole = p.roles[p.activeIndex] || '';
+    } else {
+      currentRole = room.draftRoles[i] || '';
+    }
+
+    if (currentRole.includes('狼')) {
       aliveWolves++;
-    } else if (role === '平民') {
+    } else if (currentRole === '平民') {
       aliveVillagers++;
     } else {
       aliveGods++;
     }
   }
-
   let winner = null;
   let reason = '';
-
   if (aliveWolves === 0) {
     winner = 'good';
     reason = '全體狼人已遭放逐出局，好人陣營獲勝！';
@@ -139,23 +143,20 @@ function checkWinCondition(room) {
       reason = '好人陣營已全數陣亡（屠城達成），狼人陣營獲勝！';
     }
   }
-
   return winner ? { winner, reason, aliveWolves, aliveGods, aliveVillagers } : null;
 }
 
 // ⭐️ 所有 socket 事件必須包在此函式內部
 io.on('connection', (socket) => {
   // 1. 主持人建立房間
-  socket.on('host:create_room', ({ totalSeats = 12, password = '', enableSheriff = true, winRule = 'side_kill', enableSubstitute = false, isSimpleMode = true }) => {
+  socket.on('host:create_room', ({ totalSeats = 12, password = '', enableSheriff = true, winRule = 'side_kill', enableSubstitute = false, isSimpleMode = true, isDualRole = false }) => {
     const roomCode = generateRoomCode();
     const hostToken = generateToken();
     const seats = {};
     for (let i = 1; i <= totalSeats; i++) {
       seats[i] = null;
     }
-
     const cleanPassword = /^\d{4}$/.test(password.trim()) ? password.trim() : null;
-
     rooms[roomCode] = {
       roomCode,
       hostId: socket.id,
@@ -175,7 +176,7 @@ io.on('connection', (socket) => {
       currentSpeakerIndex: 0,
       seats,
       players: {},
-      draftRoles: {},
+      draftRoles: {}, // 單身份相容
       undrawnRoles: [],
       boardConfig: [],
       playerStatus: {},
@@ -184,13 +185,14 @@ io.on('connection', (socket) => {
       rawConfig: null,
       gameResult: null,
       enableSubstitute: Boolean(enableSubstitute),
-      isSimpleMode: Boolean(isSimpleMode), // ⭐️ 是否為極簡模式（預設 true）
+      isSimpleMode: Boolean(isSimpleMode),
+      isDualRole: Boolean(isDualRole), // ⭐️ 啟用雙身份序位扣命模式
+      playerDualRoles: {}, // { [seat]: { roles: ['預言家', '狼人'], activeIndex: 0, lives: 2, locked: false } }
       pendingSubstitutes: {}
     };
-
     socket.join(roomCode);
     socket.emit('room:created', { ...rooms[roomCode], hostToken });
-    console.log(`[建立房間] 成功建立房間 #${roomCode}`);
+    console.log(`[建立房間] 成功建立房間 #${roomCode} (雙身份: ${isDualRole})`);
   });
 
   // 2. 法官斷線重連
@@ -514,6 +516,70 @@ io.on('connection', (socket) => {
     });
   });
 
+  // ⭐️ 玩家排定雙身份序位並鎖定
+  socket.on('player:lock_role_order', ({ roomCode, playerToken, orderedRoles }) => {
+    const room = rooms[roomCode];
+    if (!room || !room.isDualRole || !room.players[playerToken]) return;
+    const seatNum = room.players[playerToken].seatNumber;
+    if (!seatNum || !room.playerDualRoles[seatNum]) return;
+
+    room.playerDualRoles[seatNum].roles = [...orderedRoles];
+    room.playerDualRoles[seatNum].locked = true;
+    
+    // 更新當前生效身分
+    room.draftRoles[seatNum] = orderedRoles[room.playerDualRoles[seatNum].activeIndex];
+
+    // 同步給法官
+    io.to(room.hostId).emit('host:dual_roles_updated', {
+      playerDualRoles: room.playerDualRoles,
+      draftRoles: room.draftRoles
+    });
+  });
+
+  // ⭐️ 雙身份扣命：單獨扣減一條命（第一身份死亡，第二身份甦醒）
+  socket.on('host:deduct_player_life', ({ roomCode, hostToken, seatNumber }) => {
+    const room = rooms[roomCode];
+    if (!authenticateHost(room, socket, hostToken)) return;
+    const seat = Number(seatNumber);
+    const p = room.playerDualRoles ? room.playerDualRoles[seat] : null;
+    if (!p || p.lives <= 0) return;
+
+    p.lives -= 1;
+    if (p.lives === 1) {
+      p.activeIndex = 1; // 轉移至第二身分
+      room.draftRoles[seat] = p.roles[1];
+      io.to(roomCode).emit('game:life_deducted', {
+        seatNumber: seat,
+        remainingLives: 1,
+        deadRoleIndex: 0,
+        playerDualRoles: room.playerDualRoles,
+        playerStatus: room.playerStatus
+      });
+      // 通知該玩家第一身分倒牌
+      const occupant = room.seats[seat];
+      if (occupant && occupant.socketId) {
+        io.to(occupant.socketId).emit('player:life_lost', {
+          remainingLives: 1,
+          activeRole: p.roles[1]
+        });
+      }
+    } else if (p.lives === 0) {
+      // 兩命全死，徹底淘汰
+      room.playerStatus[seat].isAlive = false;
+      io.to(roomCode).emit('room:player_status_updated', room.playerStatus);
+      const occupant = room.seats[seat];
+      if (occupant && occupant.socketId) {
+        io.to(occupant.socketId).emit('player:ghost_mode_unlocked', { allRoles: room.draftRoles });
+      }
+    }
+
+    const result = checkWinCondition(room);
+    if (result) {
+      room.gameResult = result;
+      io.to(roomCode).emit('game:ended', { ...result, allRoles: room.draftRoles, seats: room.seats });
+    }
+  });
+  
   // 9. 切換存活狀態
   socket.on('host:toggle_player_status', ({ roomCode, hostToken, seatNumber }) => {
     const room = rooms[roomCode];
