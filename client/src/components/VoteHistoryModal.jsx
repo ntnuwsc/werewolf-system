@@ -11,9 +11,10 @@ export function VoteRecord({ rec, onDelete }) {
         <span className="row bold">{rec.type === 'sheriff' ? <Award size={16} className="warn" /> : <Vote size={16} className="accent" />}{rec.title}{rec.anonymous && <span className="chip">匿名</span>}</span>
         <span className="muted small">{clock(rec.at)}</span>
       </div>
+      {typeof rec.call === 'number' && <span className="small muted">警長歸票：{rec.call ? `${rec.call} 號` : '沒有歸票給一人'}</span>}
       {rec.records.map((r) => (
         <div key={r.target} className="row between small">
-          <span className="grow"><b>{r.target} 號</b>{rec.anonymous && !r.voters.length ? '' : ' ← '}{rec.anonymous && !r.voters.length ? '' : r.voters.length ? r.voters.map((v) => `${v.seat}${v.isSheriff ? '（警長 1.5）' : ''}`).join('、') : '無'}{r.extra > 0 && `，加 ${r.extra} 票`}</span>
+          <span className="grow"><b>{r.target} 號</b>{rec.anonymous && !r.voters.length ? '' : ' ← '}{rec.anonymous && !r.voters.length ? '' : r.voters.length ? r.voters.map((v) => `${v.seat}${v.isSheriff ? `（警長 ${rec.call === 0 ? 1 : 1.5}）` : ''}`).join('、') : '無'}{r.extra > 0 && `，加 ${r.extra} 票`}</span>
           <b>{r.totalScore} 票</b>
         </div>
       ))}

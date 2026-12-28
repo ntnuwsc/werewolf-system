@@ -2,15 +2,15 @@ import { useState } from 'react';
 import { Smartphone } from 'lucide-react';
 
 // 手機投票：放逐投票、警長競選和 PK 共用。開票後的票會直接出現在計票盤
-export default function PhoneBallot({ ballot, act, type, isPk, targets, voters }) {
+export default function PhoneBallot({ ballot, act, type, isPk, targets, voters, call = null }) {
   const [anonymous, setAnonymous] = useState(false);
   if (!ballot) {
     if (!targets.length || !voters.length) return null;
     return (
       <div className="inset stack">
-        <button type="button" className="btn block" onClick={() => act('host:open_ballot', { type, isPk, targets, voters, anonymous })}><Smartphone size={16} />改用手機投票（{voters.length} 人）</button>
+        <button type="button" className="btn block" onClick={() => act('host:open_ballot', { type, isPk, targets, voters, anonymous, call })}><Smartphone size={16} />改用手機投票（{voters.length} 人）</button>
         <label className="check small"><input type="checkbox" checked={anonymous} onChange={(e) => setAnonymous(e.target.checked)} />匿名（玩家看不到誰投誰）</label>
-        <p className="muted small">開票後會取代目前計票盤上的票。{anonymous ? (type === 'exile' && '警長算 1.5 票，匿名時可能會被看出來。') : '存檔後，玩家會看到每一票是幾號投的。'}</p>
+        <p className="muted small">開票後會取代目前計票盤上的票。{anonymous ? (type === 'exile' && '警長的票算 1.5 票時，匿名時可能會被看出來。') : '存檔後，玩家會看到每一票是幾號投的。'}</p>
       </div>
     );
   }

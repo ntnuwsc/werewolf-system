@@ -1,12 +1,15 @@
 /**
- * 狼人殺輔助程式 → 社團試算表
- * 貼到試算表的「擴充功能 → Apps Script」，部署成網頁應用程式後，
- * 把網址（/exec 結尾）填到伺服器的環境變數 RECORD_URL。
+ * 狼人殺輔助程式、狼人殺工具箱 → 社團試算表（兩邊共用同一份）
+ * 貼到試算表的「擴充功能 → Apps Script」，部署成網頁應用程式
+ * （執行身分：我；誰可以存取：所有人），再把網址（/exec 結尾）：
+ * 1. 工具箱：貼到法官裝置的「復盤記錄 → 連接試算表」。
+ * 2. 輔助程式：填到伺服器的環境變數 RECORD_URL。
  * 這個網址等於寫入權限，不要公開。
  */
 const TABS = {
   對局: ['對局編號', '日期', '版型', '人數', '規則', '天數', '勝方', '結束原因', '桌名', '法官', '時長（分）'],
   玩家紀錄: ['對局編號', '日期', '版型', '座位', '名字', '社員', '身分', '陣營', '結果', '勝（1）負（0）', '發言秒數', '放逐投票次數', '投中狼人次數'],
+  復盤: ['對局編號', '日期', '版型', '法官', '復盤內容'],
   名冊: ['名字', '備註'],
   統計: []
 };
@@ -33,7 +36,7 @@ function doPost(e) {
 }
 
 function doGet() {
-  return ContentService.createTextOutput('狼人殺輔助程式試算表連線正常');
+  return ContentService.createTextOutput('狼人殺社團試算表連線正常');
 }
 
 // 第一次使用時自動建立分頁，也可以在 Apps Script 手動執行一次
@@ -62,10 +65,12 @@ function saveGame(book, g) {
   append(book.getSheetByName('玩家紀錄'), g.players.map((p) => [
     g.id, when, safe(g.board), p.seat, safe(p.name), members.has(p.name) ? '是' : '', safe(p.role), CAMP[p.camp] || '', p.alive ? '存活' : '出局', p.win === null ? '' : p.win ? 1 : 0, p.speech || 0, p.votes || 0, p.votesOnWolf || 0
   ]));
+  // 工具箱會多送整份復盤文字（身分、每晚行動、票型）
+  if (g.report) append(book.getSheetByName('復盤'), [[g.id, when, safe(g.board), safe(g.host), safe(String(g.report).slice(0, 49000))]]);
 }
 
 function removeGame(book, id) {
-  ['對局', '玩家紀錄'].forEach((name) => {
+  ['對局', '玩家紀錄', '復盤'].forEach((name) => {
     const sheet = book.getSheetByName(name);
     const last = sheet.getLastRow();
     if (last < 2) return;

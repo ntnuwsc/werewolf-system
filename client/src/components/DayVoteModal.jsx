@@ -19,14 +19,19 @@ export default function DayVoteModal({ onClose, alive, sheriffSeat, value, onCha
   // 烏鴉的詛咒自動多算 1 票
   const crow = cursed && targets.includes(cursed) ? cursed : null;
   const extras = crow ? { ...box.extras, [crow]: (box.extras[crow] || 0) + 1 } : box.extras;
-  const result = tally(targets, voters, box.ballots, extras, sheriffSeat);
+  // 警長歸票：每一輪各選一次。還沒選或沒有歸票給一人，都算 1 票
+  const canCall = Boolean(sheriffSeat) && voters.includes(sheriffSeat);
+  const call = canCall && (box.call === 0 || targets.includes(box.call)) ? box.call : null;
+  const sheriffVote = call ? 1.5 : 1;
+  const setCall = (v) => (pk ? setPk({ call: v, saved: false }) : set({ call: v, saved: false }));
+  const result = tally(targets, voters, box.ballots, extras, sheriffSeat, sheriffVote);
   const tied = result.winners.length > 1;
   const voted = Object.values(box.ballots).some(Boolean) || Object.values(box.extras).some(Boolean); // 只有詛咒的 1 票不算開始投票
   const single = voted && result.winners.length === 1 ? result.winners[0] : null;
-  const record = () => toRecord('exile', Boolean(pk), result, sheriffSeat, Boolean(box.anonymous));
+  const record = () => toRecord('exile', Boolean(pk), result, sheriffSeat, Boolean(box.anonymous), canCall ? call || 0 : null);
   const save = async () => { if (await onSave(record())) (pk ? setPk({ saved: true }) : set({ saved: true })); };
   const exile = async () => {
-    if (!window.confirm(`確定放逐 ${single} 號嗎？${isDualRole ? '（雙身分會先扣一條命）' : ''}`)) return;
+    if (!window.confirm(`確定放逐 ${single} 號嗎？${isDualRole ? '（雙身分會先扣一條命）' : ''}${canCall && call === null ? '\n還沒選警長歸票，警長的票算 1 票。' : ''}`)) return;
     if (!box.saved && !(await onSave(record()))) return;
     if (await onExile(single)) { onChange({}); onClose(); }
   };
@@ -46,8 +51,18 @@ export default function DayVoteModal({ onClose, alive, sheriffSeat, value, onCha
       {pk && <p className="small">PK 台：{pk.seats.map((s) => `${s} 號`).join('、')}。台上的人不投票。</p>}
       {idiot && <p className="inset bold warn">{single} 號是白痴，可以翻牌免疫放逐。</p>}
       {crow && <p className="warn small bold">{crow} 號被烏鴉詛咒，已自動加 1 票。投票結束後再公布。</p>}
-      <PhoneBallot ballot={ballot} act={act} type="exile" isPk={Boolean(pk)} targets={targets} voters={voters} />
-      {!ballot && <VotePanel key={pk ? 'pk' : 'first'} result={result} voters={voters} ballots={box.ballots} extras={box.extras} sheriffSeat={sheriffSeat} onChange={(p) => (pk ? setPk({ ...p, saved: false }) : set({ ...p, saved: false }))} />}
+      {canCall && (
+        <label className="inset stack" style={{ gap: '.4rem' }}>
+          <span className="row between bold"><span>{sheriffSeat} 號警長歸票</span><span className={call ? 'warn' : 'muted'}>算 {sheriffVote} 票</span></span>
+          <select className="field" disabled={Boolean(ballot)} value={call === null ? '' : String(call)} onChange={(e) => setCall(e.target.value === '' ? null : Number(e.target.value))}>
+            <option value="">還沒選（先算 1 票）</option>
+            {targets.map((s) => <option key={s} value={s}>歸票 {s} 號</option>)}
+            <option value="0">沒有歸票給一人</option>
+          </select>
+        </label>
+      )}
+      <PhoneBallot ballot={ballot} act={act} type="exile" isPk={Boolean(pk)} targets={targets} voters={voters} call={call} />
+      {!ballot && <VotePanel key={pk ? 'pk' : 'first'} result={result} voters={voters} ballots={box.ballots} extras={box.extras} sheriffSeat={sheriffSeat} sheriffVote={sheriffVote} onChange={(p) => (pk ? setPk({ ...p, saved: false }) : set({ ...p, saved: false }))} />}
       {!ballot && tied && !pk && (
         <div className="inset stack">
           <span className="bold warn">{result.winners.map((s) => `${s} 號`).join('、')} 平票</span>
@@ -60,7 +75,7 @@ export default function DayVoteModal({ onClose, alive, sheriffSeat, value, onCha
       {!ballot && tied && pk && <p className="inset bold warn">再次平票：本日無人出局，可以存檔後入夜。</p>}
       {!ballot && <div className="row wrap">
         {pk && <button type="button" className="btn sm" onClick={() => set({ pk: null })}>回到第一輪</button>}
-        <button type="button" className="btn sm" onClick={() => { if (window.confirm('清空目前的票？')) (pk ? setPk({ ballots: {}, extras: {}, saved: false, anonymous: false }) : onChange({})); }}>清空票數</button>
+        <button type="button" className="btn sm" onClick={() => { if (window.confirm('清空目前的票？')) (pk ? setPk({ ballots: {}, extras: {}, saved: false, anonymous: false }) : onChange({ call: day.call })); }}>清空票數</button>
       </div>}
     </Modal>
   );

@@ -23,7 +23,7 @@ export function buildReport(state) {
   state.voteHistory.forEach((v) => {
     const [, day, name] = /^(第 \d+ 天) (.*)$/.exec(v.title) || [null, '投票', v.title];
     const rows = v.records.map((r) => `${r.target} 號 ${r.totalScore} 票${r.voters.length ? `（${r.voters.map((x) => x.seat).join('、')}）` : ''}`);
-    events.push({ at: v.at, group: day, text: `${name}：${rows.join('；') || '沒有人得票'}${v.abstains.length ? `；未投票 ${v.abstains.join('、')}` : ''}` });
+    events.push({ at: v.at, group: day, text: `${name}：${v.call ? `警長歸票 ${v.call} 號；` : ''}${rows.join('；') || '沒有人得票'}${v.abstains.length ? `；未投票 ${v.abstains.join('、')}` : ''}` });
   });
   let group = '';
   events.sort((a, b) => a.at - b.at).forEach((e) => {

@@ -93,6 +93,7 @@ function VoteScreen({ ballot, sent, act }) {
   return (
     <div className="vote-cover">
       <div className="center-text"><h2>{ballot.type === 'sheriff' ? '警長投票' : '放逐投票'}{ballot.isPk && '（PK）'}</h2><p className="muted small">{ballot.anonymous ? '匿名投票，其他玩家只看得到票數。' : '開票後會公開誰投誰。'}送出後不能更改。</p></div>
+      {ballot.call && <p className="inset bold warn center-text">警長歸票：{ballot.call} 號</p>}
       <div className="grid3">{ballot.targets.map((s) => <button key={s} type="button" aria-pressed={pick === s} className={`tile ${pick === s ? 'on' : ''}`} style={{ minHeight: 60 }} onClick={() => setPick(s)}>{s} 號</button>)}</div>
       <button type="button" aria-pressed={pick === 0} className={`btn ${pick === 0 ? 'on' : ''}`} onClick={() => setPick(0)}>棄票</button>
       <button type="button" className="btn primary big" disabled={pick === null || busy} onClick={submit}>{pick === null ? '請選擇' : pick === 0 ? '送出：棄票' : `送出：投 ${pick} 號`}</button>

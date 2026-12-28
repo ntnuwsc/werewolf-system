@@ -285,7 +285,7 @@ function publicView(room) {
     // 匿名投票只公開票數，不公開誰投誰
     voteHistory: room.voteHistory.map((v) => (v.anonymous
       ? { ...v, records: v.records.map((x) => ({ ...x, voters: [] })), abstains: [], abstainCount: v.abstains.length } : v)),
-    ballot: room.ballot ? { id: room.ballot.id, type: room.ballot.type, isPk: room.ballot.isPk, anonymous: room.ballot.anonymous, targets: room.ballot.targets } : null,
+    ballot: room.ballot ? { id: room.ballot.id, type: room.ballot.type, isPk: room.ballot.isPk, anonymous: room.ballot.anonymous, call: room.ballot.call, targets: room.ballot.targets } : null,
     boardName: started ? room.boardName : '',
     boardConfig: started ? room.boardConfig : [],
     poolConfig: started ? room.poolConfig : null,
@@ -1108,6 +1108,7 @@ io.on('connection', (socket) => {
       at: Date.now(),
       type: r.type,
       anonymous: Boolean(r.anonymous),
+      call: r.type === 'exile' && r.call !== null && r.call !== undefined ? (r.call ? requireSeat(room, r.call) : 0) : null, // 警長歸票
       title: `第 ${Math.max(1, room.dayNumber)} 天 ${kind}${r.isPk ? '（PK）' : ''}`,
       records: list,
       abstains: (Array.isArray(r.abstains) ? r.abstains : []).slice(0, 20).map((s) => requireSeat(room, s))
@@ -1125,7 +1126,7 @@ io.on('connection', (socket) => {
     const targets = pick(d.targets);
     const voters = pick(d.voters).filter((x) => !room.revealed[x]);
     if (!targets.length || !voters.length) throw new UserError('沒有可以投票的人或對象');
-    room.ballot = { id: token(), type: d.type, isPk: Boolean(d.isPk), anonymous: d.anonymous === true, targets, voters, votes: {} };
+    room.ballot = { id: token(), type: d.type, isPk: Boolean(d.isPk), anonymous: d.anonymous === true, call: d.type === 'exile' && targets.includes(d.call) ? d.call : null, targets, voters, votes: {} };
     effect(room, 'ballot');
   });
   onHost('host:cancel_ballot', (room) => { room.ballot = null; });
