@@ -14,6 +14,7 @@ import RoleGuideModal from './components/RoleGuideModal';
 import VoteHistoryModal from './components/VoteHistoryModal';
 import GameOverModal from './components/GameOverModal';
 import QrScannerModal from './components/QrScannerModal';
+import NotesModal from './components/NotesModal';
 import ChangelogModal from './components/ChangelogModal';
 import { LATEST } from './data/changelog';
 
@@ -251,6 +252,7 @@ export default function App() {
       {state && dialog === 'history' && <VoteHistoryModal history={state.voteHistory} onClose={() => setDialog(null)} onDelete={isHost ? (id) => act('host:delete_vote', { id }) : null} />}
       {state?.gameResult && dialog === 'result' && <GameOverModal state={state} onClose={() => setDialog(null)} onReset={isHost ? () => { setDialog(null); act('host:reset_to_lobby'); } : null} onRetry={() => act('host:retry_record')} />}
       {state && isHost && dialog === 'qr' && <QrModal state={state} onClose={() => setDialog(null)} />}
+      {state && !isHost && inGame && dialog === 'notes' && state.phase !== 'night' && <NotesModal gameKey={`${state.roomCode}-${state.round || ''}`} seats={Object.keys(state.seats).map(Number)} names={Object.fromEntries(Object.entries(state.seats).map(([s, x]) => [s, x?.nickname]))} isOut={(s) => !state.playerStatus[s]?.isAlive} boardName={state.boardName} boardRoles={state.boardConfig} custom={state.roleCamps} today={state.stage === 'sheriff' ? 'up' : `d${Math.min(20, Math.max(1, state.dayNumber))}`} onClose={() => setDialog(null)} />}
       {dialog === 'changelog' && <ChangelogModal onClose={() => setDialog(null)} />}
       <QrScannerModal isOpen={dialog === 'scan'} onClose={() => setDialog(null)} onScanSuccess={scanned} />
       {toast && <div className="toast" role="alert">{toast}</div>}

@@ -291,6 +291,7 @@ function publicView(room) {
     poolConfig: started ? room.poolConfig : null,
     roleCamps: started ? room.roleCamps : {},
     gameResult: room.gameResult,
+    round: started ? crypto.createHash('sha256').update(String(room.gameId)).digest('hex').slice(0, 12) : null, // 私人筆記用來分辨是不是同一局；不直接給紀錄編號
     timer: timerView(room)
   };
 }
@@ -925,7 +926,8 @@ io.on('connection', (socket) => {
     const seat = requireSeat(room, d.seat);
     if (!isAlive(room, seat)) throw new UserError(`${seat} 號已經出局`);
     if (room.phase === 'night') throw new UserError('夜晚不能自爆');
-    if (!d.force && !remainingCards(room, seat).some((r) => seatCamp(room, seat, r) === 'wolf')) {
+    // 雙身分（社長規定）：目前的第一張是狼人才能自爆，自爆後失去狼人牌、換下一張
+    if (!d.force && seatCamp(room, seat, room.draftRoles[seat]) !== 'wolf') {
       throw new UserError(`${seat} 號（${room.draftRoles[seat]}）不是狼人，不能自爆`);
     }
     const role = room.draftRoles[seat];

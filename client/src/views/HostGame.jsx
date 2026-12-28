@@ -156,7 +156,6 @@ export default function HostGame({ state, creds, act, open, onRole, onQr }) {
   const holds = (s, role) => (both ? dualCards(s) : [roleOf(s)]).some((r) => canonRole(r) === role);
   const campAt = (s) => state.seatCamps[s] || campOf(roleOf(s), state.roleCamps);
   const isWolf = (s) => campAt(s) === 'wolf' || (both && !state.seatCamps[s] && dualCards(s).some((r) => campOf(r, state.roleCamps) === 'wolf'));
-  const holdsWolf = (s) => isWolf(s) || dualCards(s).some((r) => campOf(r, state.roleCamps) === 'wolf');
   const c = state.counts;
   const unsettled = [...new Set(alive.filter((s) => ['variable', 'third'].includes(campAt(s))).map(roleOf))];
   const knight = alive.some((s) => holds(s, '騎士'));
@@ -280,7 +279,7 @@ export default function HostGame({ state, creds, act, open, onRole, onQr }) {
       {panel === 'night' && night && <NightWizardModal state={state} night={scratch.night || {}} onChange={(n) => patch({ night: n })} onClose={close} onRole={onRole} onFinish={(result) => act('host:finish_night', result)} />}
       {panel === 'sheriff' && state.stage === 'sheriff' && <SheriffElectionModal ballot={state.ballot} act={act} alive={alive} revealed={state.revealed || {}} value={scratch.sheriff} onChange={(v) => patch({ sheriff: v })} onClose={close} onSave={saveVote} onWheel={(l) => openWheel('sheriff', l)} onFinish={(s) => act('host:finish_election', { sheriffSeat: s })} />}
       {panel === 'vote' && <DayVoteModal ballot={state.ballot} act={act} alive={alive} cursed={u.cursed} revealed={state.revealed || {}} isIdiot={(s) => holds(s, '白痴')} onReveal={(s) => act('host:reveal_idiot', { seat: s })} sheriffSeat={state.sheriffSeat} isDualRole={state.isDualRole} value={scratch.day} onChange={(v) => patch({ day: v })} onClose={close} onSave={saveVote} onExile={(s) => act('host:set_alive', { seat: s, alive: false, reason: 'exile' })} onWheel={(l) => openWheel('tied', l)} />}
-      {panel === 'explode' && <WolfExplodeModal alive={alive} roleOf={(s) => dualCards(s).find((r) => campOf(r, state.roleCamps) === 'wolf') || roleOf(s)} isWolf={holdsWolf} onClose={close} onExplode={(s, force) => act('host:wolf_explode', { seat: s, force })} />}
+      {panel === 'explode' && <WolfExplodeModal alive={alive} roleOf={roleOf} isWolf={(s) => campAt(s) === 'wolf'} isDualRole={state.isDualRole} onClose={close} onExplode={(s, force) => act('host:wolf_explode', { seat: s, force })} />}
       {panel === 'duel' && <KnightDuelModal alive={alive} roleOf={(s) => (both ? dualCards(s).join('＋') : roleOf(s))} isKnight={(s) => holds(s, '騎士')} isWolf={isWolf} onClose={close} onDuel={(k, t) => act('host:knight_duel', { knight: k, target: t })} />}
       {panel === 'gun' && gun && gun.kind !== 'charm' && <GunModal key={gun.seat} gun={gun} alive={alive} onClose={close} onShoot={(targets) => act('host:shoot', { seat: gun.seat, targets })} />}
       {panel === 'log' && <LogModal log={state.log} onClose={close} />}

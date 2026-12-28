@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { ArrowLeft, BookOpen, Camera, Crown, Ghost, History, ListChecks, MoonStar, Shuffle, Skull, Trophy } from 'lucide-react';
+import { ArrowLeft, BookOpen, Camera, Crown, Ghost, History, ListChecks, MoonStar, NotebookPen, Shuffle, Skull, Trophy } from 'lucide-react';
 import { CAMP, campOf } from '../lib/handbook';
 import { send } from '../lib/connection';
 import { useCountdown } from '../lib/useCountdown';
@@ -134,6 +134,7 @@ export function PlayerGame({ state, act, open }) {
         <button type="button" className="btn sm" onClick={() => open('board')}><ListChecks size={14} />版型</button>
         <button type="button" className="btn sm" onClick={() => open('guide')}><BookOpen size={14} />技能</button>
         <button type="button" className="btn sm" onClick={() => open('history')}><History size={14} />票型</button>
+        <button type="button" className="btn sm" onClick={() => open('notes')}><NotebookPen size={14} />筆記</button>
       </div>
       <SpeakerCard state={state} />
       <div className="page center" style={{ gap: '1rem' }}>
