@@ -39,7 +39,14 @@ export const boot = (() => {
   const room = (params.get('room') || '').replace(/\D/g, '').slice(0, 6);
   const pwd = (params.get('pwd') || '').replace(/\D/g, '').slice(0, 4);
   const board = (params.get('board') || '').trim().slice(0, 30) || null; // 手冊的「用這個版型開局」
+  const takeover = (params.get('takeover') || '').replace(/\D/g, '').slice(0, 6); // 主控端開好桌，法官掃碼來接手
   let session = loadSession();
+  if (takeover.length === 6 && session?.roomCode !== takeover) {
+    try { window.history.replaceState(null, '', window.location.pathname); } catch { /* 不影響使用 */ }
+    if (session?.role === 'host' && !window.confirm(`你正在主持房間 #${session.roomCode}。要離開並接手 #${takeover} 嗎？`)) return { session, invite: null, board: null };
+    clearSession();
+    return { session: null, invite: null, board: null, takeover };
+  }
   if (room.length !== 6 && !board) return { session, invite: null, board: null };
   try { window.history.replaceState(null, '', window.location.pathname); } catch { /* 不影響使用 */ }
   if (room.length !== 6) {

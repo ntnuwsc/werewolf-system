@@ -6,14 +6,14 @@ import { tally, toRecord } from '../lib/votes';
 
 const EMPTY = { up: [], gone: [], ballots: {}, extras: {}, pk: null, saved: false };
 
-export default function SheriffElectionModal({ onClose, alive, value, onChange, onSave, onFinish, onWheel, ballot, act }) {
+export default function SheriffElectionModal({ onClose, alive, value, onChange, onSave, onFinish, onWheel, ballot, act, revealed = {} }) {
   const e = { ...EMPTY, ...value };
   const set = (patch) => onChange({ ...e, ...patch });
   const pk = e.pk;
   const running = e.up.filter((s) => !e.gone.includes(s));
   const targets = pk ? pk.seats : running;
   // 第一輪由警下投票；PK 時台下所有人都可以投
-  const voters = alive.filter((s) => (pk ? !pk.seats.includes(s) : !e.up.includes(s)));
+  const voters = alive.filter((s) => !revealed[s] && (pk ? !pk.seats.includes(s) : !e.up.includes(s)));
   const box = pk || e;
   const result = tally(targets, voters, box.ballots, box.extras);
   const tied = result.winners.length > 1;

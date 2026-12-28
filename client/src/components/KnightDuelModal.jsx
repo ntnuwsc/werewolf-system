@@ -2,8 +2,8 @@ import { useState } from 'react';
 import { Swords } from 'lucide-react';
 import { Modal, SeatGrid } from './ui';
 
-export default function KnightDuelModal({ onClose, alive, roleOf, isWolf, onDuel }) {
-  const knights = alive.filter((s) => roleOf(s) === '騎士');
+export default function KnightDuelModal({ onClose, alive, roleOf, isKnight, isWolf, onDuel }) {
+  const knights = alive.filter(isKnight);
   const [knight, setKnight] = useState(knights.length === 1 ? knights[0] : null);
   const [target, setTarget] = useState(null);
   const ready = knight && target;

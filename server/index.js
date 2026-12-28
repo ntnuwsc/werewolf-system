@@ -20,6 +20,8 @@ const io = new Server(server, {
 const rooms = Object.create(null);
 const ROOM_IDLE_MS = 12 * 60 * 60 * 1000;
 const DUAL_ORDER_SECONDS = 30;
+const MAX_ROOMS = 300;
+const ADMIN_KEY = (process.env.ADMIN_KEY || '').trim().length >= 8 ? process.env.ADMIN_KEY.trim() : null; // 主控端密碼，沒設定就停用
 const CAMPS = ['wolf', 'god', 'villager', 'variable', 'third'];
 
 /* ---------- 小工具 ---------- */
@@ -60,6 +62,11 @@ function requireSeat(room, seat) {
 function requireInGame(room) {
   if (room.status !== 'in-game') throw new UserError('對局還沒開始');
 }
+// 公布結果後局面就固定，避免賽後誤觸
+function requirePlaying(room) {
+  requireInGame(room);
+  if (room.gameResult) throw new UserError('對局已經結束。要修改請先按「復原」');
+}
 
 /* ---------- 陣營與勝負 ---------- */
 // 陣營由法官端依社團手冊帶入；手冊沒有的自訂角色才用名稱推測
@@ -74,12 +81,16 @@ function campOf(room, role) {
 const seatCamp = (room, seat, role) => room.seatCamps[seat] || campOf(room, role);
 
 // 某個座位「還在場上」的身分牌（雙身分時，還沒翻到的第二張也算）
+// 翻牌的白痴仍在場，但手冊規定視為死亡，狼人不必追刀
 function remainingCards(room, seat) {
-  if (!isAlive(room, seat)) return [];
+  if (!isAlive(room, seat) || room.revealed[seat]) return [];
   const dual = room.playerDualRoles[seat];
   if (dual) return dual.roles.slice(dual.activeIndex);
   return [room.draftRoles[seat]];
 }
+
+// 目前生效的身分：序位扣命只有一張，雙能並存是手上剩下的全部
+const activeCards = (room, seat) => (room.isDualRole && room.dualMode === 'both' ? remainingCards(room, seat) : [room.draftRoles[seat]]);
 
 function countCamps(room) {
   const c = { wolves: 0, gods: 0, villagers: 0, others: 0 };
@@ -122,6 +133,38 @@ function updateSuggestion(room) {
 }
 
 /* ---------- 發牌 ---------- */
+// 雙身分發牌：至少一人拿到兩張平民；雙能並存時，狼人不能同時拿到神職或第三方
+function dealPairs(room, cards) {
+  const seats = room.totalSeats;
+  const wantVillagers = cards.filter((c) => c === '平民').length >= 2;
+  const good = (d) => {
+    let twin = !wantVillagers;
+    for (let i = 0; i < seats; i++) {
+      const [x, y] = [d[i * 2], d[i * 2 + 1]];
+      if (x === '平民' && y === '平民') twin = true;
+      if (room.dualMode === 'both') {
+        const c = [campOf(room, x), campOf(room, y)];
+        if (c.includes('wolf') && c.some((k) => !['wolf', 'villager'].includes(k))) return false;
+      }
+    }
+    return twin;
+  };
+  for (let i = 0; i < 3000; i++) { const d = shuffle(cards); if (good(d)) return d; }
+  // 隨機抽不到就直接配：先留一組雙平民，狼人優先配平民
+  const by = (f) => shuffle(cards.filter(f));
+  const wolves = by((c) => campOf(room, c) === 'wolf');
+  const plain = by((c) => campOf(room, c) === 'villager');
+  const rest = by((c) => !['wolf', 'villager'].includes(campOf(room, c)));
+  const pairs = [];
+  if (wantVillagers) { for (let k = 0; k < 2; k++) plain.splice(plain.indexOf('平民'), 1); pairs.push(['平民', '平民']); }
+  while (wolves.length) pairs.push(shuffle([wolves.pop(), plain.pop() ?? wolves.pop() ?? rest.pop()]));
+  const left = shuffle([...plain, ...rest]);
+  while (left.length) pairs.push([left.pop(), left.pop()]);
+  const d = shuffle(pairs).flat();
+  if (d.length !== cards.length || d.includes(undefined) || !good(d)) throw new UserError('這個配置沒辦法避開「狼人＋神職」，請增加平民或改用序位扣命');
+  return d;
+}
+
 function deal(room, config) {
   const need = cardsNeeded(room);
   const clean = (list) => (Array.isArray(list) ? list : []).slice(0, 80).map((r) => text(r)).filter(Boolean);
@@ -145,21 +188,7 @@ function deal(room, config) {
     if (cards.length !== need) throw new UserError(`這局需要 ${need} 張身分牌，目前是 ${cards.length} 張`);
   }
 
-  let dealt = shuffle(cards);
-  // 雙身分：保證至少一人拿到兩張平民
-  if (room.isDualRole && cards.filter((c) => c === '平民').length >= 2) {
-    const ok = (d) => seatList(room).some((s) => d[(s - 1) * 2] === '平民' && d[(s - 1) * 2 + 1] === '平民');
-    for (let i = 0; i < 5000 && !ok(dealt); i++) dealt = shuffle(cards);
-    if (!ok(dealt)) {
-      const rest = shuffle(cards);
-      rest.splice(rest.indexOf('平民'), 1);
-      rest.splice(rest.indexOf('平民'), 1);
-      rest.splice(crypto.randomInt(room.totalSeats) * 2, 0, '平民', '平民');
-      dealt = rest;
-    }
-  }
-
-  room.deal = dealt;
+  room.deal = room.isDualRole ? dealPairs(room, cards) : shuffle(cards);
   room.undrawnRoles = undrawn;
   room.boardConfig = pool ? [...guaranteed, ...poolRoles] : [...cards];
   room.poolConfig = pool ? { isPoolMode: true, guaranteedRoles: guaranteed, poolRoles, totalPoolCount: poolRoles.length, neededFromPool: need - guaranteed.length } : null;
@@ -170,12 +199,25 @@ function deal(room, config) {
 // 只傳剩餘毫秒，各手機自己倒數；手機時鐘不準也不影響
 const timerLeft = (room) => (room.timer.endAt ? Math.max(0, room.timer.endAt - Date.now()) : room.timer.left * 1000);
 const timerView = (room) => ({ length: room.timer.length, msLeft: timerLeft(room), running: Boolean(room.timer.endAt) && timerLeft(room) > 0 });
-const startTimer = (room, seconds) => { room.timer.endAt = Date.now() + seconds * 1000; };
-const stopTimer = (room) => { room.timer.left = room.timer.length; room.timer.endAt = null; };
+// 計時器跑的時間算進目前發言的人；忘記按下一位時，最多多算 2 分鐘
+function bankSpeech(room) {
+  const t = room.timer;
+  if (t.since && t.speaker) {
+    const ms = Math.min(Date.now() - t.since, (t.budget || 0) + 120000);
+    room.speech[t.speaker] = (room.speech[t.speaker] || 0) + Math.max(0, Math.round(ms / 1000));
+  }
+  t.since = null;
+}
+function startTimer(room, seconds) {
+  bankSpeech(room);
+  const now = Date.now();
+  Object.assign(room.timer, { endAt: now + seconds * 1000, since: now, budget: seconds * 1000, speaker: room.enableSpeechQueue ? room.speechQueue[room.currentSpeakerIndex] ?? null : null });
+}
+const stopTimer = (room) => { bankSpeech(room); room.timer.left = room.timer.length; room.timer.endAt = null; };
 
 /* ---------- 復原 ---------- */
 const UNDO_FIELDS = ['phase', 'stage', 'dayNumber', 'sheriffSeat', 'sheriffElectionDone', 'playerStatus', 'playerDualRoles', 'draftRoles', 'seatCamps',
-  'voteHistory', 'log', 'used', 'pendingCasualties', 'nightInfo', 'guns', 'dismissedKey', 'gameResult', 'scratch'];
+  'voteHistory', 'log', 'used', 'pendingCasualties', 'nightInfo', 'guns', 'dismissedKey', 'gameResult', 'scratch', 'revealed'];
 const snapshot = (room) => structuredClone(Object.fromEntries(UNDO_FIELDS.map((k) => [k, room[k]])));
 
 /* ---------- 開槍 ---------- */
@@ -187,12 +229,19 @@ function gunCheck(room, seat, role, cause) {
   if (cause === 'dream' && role === '獵人') return { can: false, why: '被夢遊出局，不能開槍' };
   if (cause === 'poison') return { can: false, why: '被毒出局，不能開槍' };
   if (cause === 'explode') return null; // 自爆不能開槍，不用另外提醒
+  if (cause === 'charm') return { can: null, why: '殉情出局，請依角色互動判定決定' };
   if (king && countCamps(room).wolves === 0) return { can: false, why: '是場上最後一名狼人，不能開槍' };
   if (cause === 'wolf') return { can: true, why: '被狼人擊殺出局，可以開槍' };
   if (cause === 'exile') return { can: true, why: '被放逐出局，可以開槍' };
   return { can: null, why: '不是狼刀或放逐造成的出局，請依角色互動判定決定' };
 }
 function flagGun(room, seat, role, cause) {
+  // 狼美人出局，被魅惑的玩家殉情；騎士決鬥除外
+  const charmed = room.used.charmed;
+  if (role === '狼美人' && charmed && charmed !== seat && isAlive(room, charmed)) {
+    room.guns.push({ seat, role, kind: 'charm', target: charmed, shots: 1, can: cause !== 'duel', why: cause === 'duel' ? `被騎士決鬥，${charmed} 號不會殉情` : `${charmed} 號被魅惑，會殉情出局` });
+    return;
+  }
   const check = gunCheck(room, seat, role, cause);
   if (check) room.guns.push({ seat, role, shots: role === '覺醒狼王' ? 2 : 1, ...check });
 }
@@ -228,6 +277,9 @@ function publicView(room) {
     speechQueue: room.speechQueue,
     currentSpeaker: room.speechQueue[room.currentSpeakerIndex] ?? null,
     isDualRole: room.isDualRole,
+    dualMode: room.dualMode,
+    label: room.label,
+    revealed: room.revealed,
     seats,
     playerStatus: room.playerStatus,
     // 匿名投票只公開票數，不公開誰投誰
@@ -255,7 +307,8 @@ function playerView(room, player) {
     myRole: started && seat ? room.draftRoles[seat] || null : null,
     myVote: room.ballot && seat ? { canVote: room.ballot.voters.includes(seat), sent: Object.hasOwn(room.ballot.votes, seat) } : null,
     myDual: dual ? { ...dual, secondsLeft: Math.max(0, Math.ceil((room.dualDeadline - Date.now()) / 1000)) } : null,
-    ghostRoles: out ? fullRoles(room) : null
+    ghostRoles: out ? fullRoles(room) : null,
+    log: out || room.gameResult ? room.log : null // 出局後可以看夜間軌跡
   };
 }
 
@@ -268,6 +321,8 @@ function hostView(room) {
     voteHistory: room.voteHistory,
     ballot: room.ballot ? { ...room.ballot, votes: undefined, sent: Object.keys(room.ballot.votes).map(Number) } : null,
     log: room.log,
+    speech: room.speech,
+    hostName: room.hostName,
     boardName: room.boardName,
     boardConfig: room.boardConfig,
     poolConfig: room.poolConfig,
@@ -288,7 +343,7 @@ function hostView(room) {
     suggestion: room.suggestion,
     scratch: room.scratch,
     scratchSeq: room.scratchSeq,
-    recordOn: Boolean(RECORD_URL),
+    recordOn: Boolean(RECORD_URL || ADMIN_KEY),
     recordStatus: room.recordStatus
   };
 }
@@ -308,6 +363,63 @@ function push(room) {
   Object.values(room.players).forEach((p) => {
     if (p.socketId) io.to(p.socketId).emit('player:state', playerView(room, p));
   });
+  const watching = screens.get(room.roomCode);
+  if (watching?.size) { const view = publicView(room); watching.forEach((id) => io.to(id).emit('screen:state', view)); }
+  touchAdmin();
+}
+function removeRoom(room, message) {
+  if (message) io.to(room.roomCode).emit('room:closed', message);
+  io.in(room.roomCode).socketsLeave(room.roomCode);
+  delete rooms[room.roomCode];
+  touchAdmin();
+}
+
+/* ---------- 大螢幕：只有公開資訊 ---------- */
+const screens = new Map(); // 房號 → 連線編號
+
+/* ---------- 主控端 ----------
+   只看得到公開進度，看不到任何人的身分，社長自己也能下場玩 */
+const adminSockets = new Set();
+let adminTimer = null;
+function touchAdmin() {
+  if (!adminSockets.size || adminTimer) return;
+  adminTimer = setTimeout(() => { adminTimer = null; const view = adminView(); adminSockets.forEach((id) => io.to(id).emit('admin:state', view)); }, 300);
+}
+const adminView = () => ({
+  now: Date.now(),
+  recordOn: Boolean(RECORD_URL),
+  rooms: Object.values(rooms).sort((a, b) => a.createdAt - b.createdAt || a.label.localeCompare(b.label)).map((r) => ({
+    roomCode: r.roomCode, label: r.label, hostName: r.hostName, hostOnline: Boolean(r.hostSocketId), hasHost: r.hasHost, hasPassword: Boolean(r.password),
+    status: r.status, phase: r.phase, stage: r.stage, dayNumber: r.dayNumber, boardName: r.status === 'in-game' ? r.boardName || '自訂配置' : '',
+    totalSeats: r.totalSeats, isDualRole: r.isDualRole, createdAt: r.createdAt, startedAt: r.status === 'in-game' ? r.log[0]?.at || null : null, lastActive: r.lastActive,
+    winner: r.gameResult?.winner || null, sheriffSeat: r.sheriffSeat, speaker: r.enableSpeechQueue ? r.speechQueue[r.currentSpeakerIndex] ?? null : null, timer: timerView(r),
+    seats: seatList(r).map((n) => (r.seats[n] ? { n, name: r.seats[n].nickname, online: Boolean(playerAtSeat(r, n)?.socketId), alive: r.status === 'in-game' ? isAlive(r, n) : null } : { n, name: null, alive: r.status === 'in-game' ? isAlive(r, n) : null }))
+  }))
+});
+const adminSign = (exp) => crypto.createHmac('sha256', ADMIN_KEY).update(`admin.${exp}`).digest('base64url');
+const adminToken = () => { const exp = Date.now() + 12 * 60 * 60 * 1000; return `${exp}.${adminSign(exp)}`; };
+function isAdmin(t) {
+  if (!ADMIN_KEY) return false;
+  const [exp, sign] = text(t, 200).split('.');
+  if (!(Number(exp) > Date.now()) || !sign) return false;
+  const a = Buffer.from(sign);
+  const b = Buffer.from(adminSign(exp));
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+const adminGuard = { fails: 0, until: 0 };
+// 最近的對局留在記憶體，沒有試算表也能看當天的統計；伺服器重新啟動就會清空
+const recent = [];
+const remember = (game) => { forget(game.id); recent.push(game); if (recent.length > 300) recent.shift(); };
+const forget = (id) => { const i = recent.findIndex((g) => g.id === id); if (i >= 0) recent.splice(i, 1); };
+let pastGames = { at: 0, games: [] };
+async function allGames() {
+  if (RECORD_URL && Date.now() - pastGames.at > 60 * 1000) {
+    const r = await callSheet({ type: 'history' });
+    pastGames = { at: Date.now(), games: Array.isArray(r.games) ? r.games : [] };
+  }
+  const map = new Map(pastGames.games.map((g) => [g.id, g]));
+  recent.forEach((g) => map.set(g.id, g));
+  return [...map.values()].sort((a, b) => new Date(b.at) - new Date(a.at));
 }
 // 對局紀錄只給法官看
 const note = (room, content) => room.log.push({ at: Date.now(), day: room.dayNumber, phase: room.phase, text: content });
@@ -345,13 +457,23 @@ async function sendWithRetry(payload) {
 function buildRecord(room, camps) {
   const g = room.gameResult;
   const wins = { good: ['god', 'villager'], wolves: ['wolf'], third: ['third'] }[g.winner];
+  const campAt = (s) => (CAMPS.includes(camps?.[s]) ? camps[s] : null);
+  // 放逐票投中狼人的次數；匿名投票不列入
+  const votes = {};
+  room.voteHistory.filter((v) => v.type === 'exile' && !v.anonymous).forEach((v) => v.records.forEach((x) => x.voters.forEach(({ seat }) => {
+    votes[seat] = votes[seat] || { total: 0, wolf: 0 };
+    votes[seat].total += 1;
+    if (campAt(x.target) === 'wolf') votes[seat].wolf += 1;
+  })));
   return {
     type: 'game', id: room.gameId, at: new Date().toISOString(), board: room.boardName || '自訂配置', seats: room.totalSeats,
     dual: room.isDualRole, winRule: room.winRule, days: room.dayNumber, winner: g.winner, reason: g.reason,
+    label: room.label, host: room.hostName, minutes: room.log[0] ? Math.max(1, Math.round((Date.now() - room.log[0].at) / 60000)) : null,
     players: seatList(room).filter((s) => room.seats[s]).map((s) => {
-      const camp = CAMPS.includes(camps?.[s]) ? camps[s] : null;
+      const camp = campAt(s);
       // 雙身分，或還沒確定倒向哪一邊的變動陣營，不算輸贏
-      return { seat: s, name: room.seats[s].nickname, role: g.allRoles[s], camp, alive: isAlive(room, s), win: camp && camp !== 'variable' ? wins.includes(camp) : null };
+      return { seat: s, name: room.seats[s].nickname, role: g.allRoles[s], camp, alive: isAlive(room, s), win: camp && camp !== 'variable' ? wins.includes(camp) : null,
+        speech: room.speech[s] || 0, votes: votes[s]?.total || 0, votesOnWolf: votes[s]?.wolf || 0 };
     })
   };
 }
@@ -365,7 +487,9 @@ function voidRecord(room) {
   const { id } = room.record;
   room.record = null;
   room.recordStatus = null;
-  queueSheet(id, () => sendWithRetry({ type: 'void', id })).catch(() => {});
+  forget(id);
+  pastGames = { at: 0, games: pastGames.games.filter((x) => x.id !== id) };
+  if (RECORD_URL) queueSheet(id, () => sendWithRetry({ type: 'void', id })).catch(() => {});
 }
 let roster = { at: 0, names: [], loading: null };
 async function rosterNames() {
@@ -396,6 +520,16 @@ function restoreRoom(backup) {
   }
   const room = { ...blankRoom(b.roomCode, total), ...b, recordStatus: b.recordStatus === 'saving' ? 'failed' : b.recordStatus || null, hostSocketId: null, scratch: b.scratch || {}, lastActive: Date.now() };
   Object.values(room.players).forEach((p) => { p.socketId = null; });
+  // 備份來自網頁，先試著產生所有畫面；內容不正常就不收，才不會讓整台伺服器停掉
+  try {
+    updateSuggestion(room);
+    JSON.stringify([hostView(room), ...Object.values(room.players).map((p) => playerView(room, p)), snapshot(room)]);
+    if (Object.keys(rooms).length >= MAX_ROOMS) throw new Error('房間數已達上限');
+  } catch (e) {
+    console.warn('[還原房間] 備份不正常：', e.message);
+    throw new UserError('房間備份已損壞，請重新開房', 'not_found');
+  }
+  if (room.isDualRole && room.status === 'in-game') lockWhenDue(room);
   rooms[room.roomCode] = room;
   console.log(`[還原房間] #${room.roomCode}`);
   return room;
@@ -419,13 +553,15 @@ function blankGame() {
     voteHistory: [],
     ballot: null, // 進行中的手機投票
     log: [], // 法官的對局紀錄，賽後可以匯出
-    used: { antidote: false, poison: false, lastGuarded: null, lastDreamed: null, swapped: {} },
+    used: { antidote: false, poison: false, lastGuarded: null, lastDreamed: null, swapped: {}, last: {}, once: {}, idols: {}, learned: {}, charmed: null, cursed: null, silenced: null },
     gameId: null,
     record: null, // 存到試算表的內容與狀態
     recordStatus: null, // saving | saved | failed
     pendingCasualties: null,
     nightInfo: null, // 昨晚的狼刀與毒藥，用來判斷能不能開槍
-    guns: [], // 等法官處理的開槍
+    guns: [], // 等法官處理的開槍、殉情
+    revealed: {}, // 翻牌的白痴：還在場，不能投票
+    speech: {}, // 每個座位的發言總秒數
     undo: [], // 復原用的局面，只留在伺服器
     suggestion: null,
     dismissedKey: null,
@@ -453,6 +589,11 @@ function blankRoom(roomCode, totalSeats) {
     enableSubstitute: false,
     isSimpleMode: true,
     isDualRole: false,
+    dualMode: 'order', // order：序位扣命；both：雙能並存
+    label: '', // 桌名，例如 A 桌
+    hostName: '',
+    hasHost: false,
+    createdAt: Date.now(),
     seats,
     players: {},
     boardName: '',
@@ -468,6 +609,29 @@ function blankRoom(roomCode, totalSeats) {
     lastActive: Date.now(),
     ...blankGame()
   };
+}
+
+// 法官開房和主控端開桌共用
+function makeRoom(d) {
+  const total = Number(d.totalSeats);
+  if (!Number.isInteger(total) || total < 4 || total > 20) throw new UserError('人數不正確');
+  if (Object.keys(rooms).length >= MAX_ROOMS) throw new UserError('目前房間太多，請稍後再試');
+  const room = blankRoom(newRoomCode(), total);
+  const pwd = text(d.password, 4);
+  Object.assign(room, {
+    password: /^\d{4}$/.test(pwd) ? pwd : null,
+    winRule: d.winRule === 'all_kill' ? 'all_kill' : 'side_kill',
+    enableSheriff: Boolean(d.enableSheriff),
+    enableSubstitute: Boolean(d.enableSubstitute),
+    isSimpleMode: d.isSimpleMode !== false,
+    isDualRole: Boolean(d.isDualRole),
+    dualMode: d.dualMode === 'both' ? 'both' : 'order',
+    label: text(d.label, 20),
+    hostName: text(d.hostName, 16)
+  });
+  if (d.timerLength >= 5 && d.timerLength <= 600) { room.timer.length = Math.round(d.timerLength); stopTimer(room); }
+  rooms[room.roomCode] = room;
+  return room;
 }
 
 /* ---------- 出局與扣命 ---------- */
@@ -500,22 +664,41 @@ function bringBack(room, seat) {
 
 function applyDawn(room, casualties) {
   const causes = room.nightInfo?.causes || {};
-  const results = casualties.map((seat) => ({ seat, role: room.draftRoles[seat], result: knockOut(room, seat) })).filter((r) => r.result);
+  const twice = room.nightInfo?.twice || []; // 雙能並存：同一晚中兩次傷害，兩條命都沒了
+  const results = casualties.map((seat) => {
+    const roles = [room.draftRoles[seat]];
+    let result = knockOut(room, seat);
+    if (result === 'life' && twice.includes(seat)) { roles.push(room.draftRoles[seat]); result = knockOut(room, seat); }
+    return { seat, roles, result };
+  }).filter((r) => r.result);
+  const silenced = room.used.silenced && isAlive(room, room.used.silenced) ? room.used.silenced : null;
   // 全部出局後再判斷，才知道狼王是不是最後一狼
-  results.forEach((r) => flagGun(room, r.seat, r.role, causes[r.seat] || 'other'));
+  results.forEach((r) => r.roles.forEach((role) => flagGun(room, r.seat, role, causes[r.seat] || 'other')));
   room.nightInfo = null;
   room.pendingCasualties = null;
   room.stage = null;
   room.phase = 'day';
   room.scratch = {};
+  if (silenced) note(room, `${silenced} 號今天被禁言`);
   note(room, results.length ? `公布死訊：${results.map((r) => outText(r.seat, r.result)).join('、')}` : '公布死訊：平安夜');
   effect(room, 'dawn', {
     casualties: results.filter((r) => r.result === 'out').map((r) => r.seat),
-    lifeLost: results.filter((r) => r.result === 'life').map((r) => r.seat)
+    lifeLost: results.filter((r) => r.result === 'life').map((r) => r.seat),
+    silenced
   });
   updateSuggestion(room);
 }
 
+// 30 秒到就鎖定順序；伺服器重新啟動後也要重新計時
+function lockWhenDue(room) {
+  const deadline = room.dualDeadline;
+  setTimeout(() => {
+    if (rooms[room.roomCode] !== room || room.status !== 'in-game' || room.dualDeadline !== deadline) return;
+    if (Object.values(room.playerDualRoles).every((d) => d.locked)) return;
+    lockAllOrders(room);
+    push(room);
+  }, Math.max(0, deadline - Date.now()) + 1000).unref();
+}
 function lockAllOrders(room) {
   Object.values(room.playerDualRoles).forEach((d) => { d.locked = true; });
 }
@@ -534,6 +717,7 @@ io.on('connection', (socket) => {
   });
 
   const attachHost = (room) => {
+    room.hasHost = true;
     if (room.hostSocketId === socket.id) return;
     room.hostSocketId = socket.id;
     socket.join(room.roomCode);
@@ -571,19 +755,9 @@ io.on('connection', (socket) => {
   /* ===== 法官：房間 ===== */
   on('host:create_room', (d) => {
     const total = Number(d.totalSeats);
-    if (!(total >= 4 && total <= 20)) throw new UserError('人數不正確');
-    const room = blankRoom(newRoomCode(), total);
-    const pwd = text(d.password, 4);
-    Object.assign(room, {
-      password: /^\d{4}$/.test(pwd) ? pwd : null,
-      winRule: d.winRule === 'all_kill' ? 'all_kill' : 'side_kill',
-      enableSheriff: Boolean(d.enableSheriff),
-      enableSubstitute: Boolean(d.enableSubstitute),
-      isSimpleMode: d.isSimpleMode !== false,
-      isDualRole: Boolean(d.isDualRole)
-    });
-    if (d.timerLength >= 5 && d.timerLength <= 600) { room.timer.length = Math.round(d.timerLength); stopTimer(room); }
-    rooms[room.roomCode] = room;
+    socket.data.created = (socket.data.created || 0) + 1;
+    if (socket.data.created > 30) throw new UserError('開房次數太多，請重新整理後再試');
+    const room = makeRoom(d);
     attachHost(room);
     push(room);
     console.log(`[建立房間] #${room.roomCode}（${total} 人${room.isDualRole ? '・雙身分' : ''}）`);
@@ -622,13 +796,14 @@ io.on('connection', (socket) => {
   });
 
   onHost('host:close_room', (room) => {
-    socket.to(room.roomCode).emit('room:closed', '法官已經解散房間');
-    delete rooms[room.roomCode];
+    socket.leave(room.roomCode);
+    removeRoom(room, '法官已經解散房間');
   });
 
   onHost('host:set_options', (room, d) => {
     if (typeof d.isSimpleMode === 'boolean') room.isSimpleMode = d.isSimpleMode;
     if (typeof d.enableSubstitute === 'boolean') room.enableSubstitute = d.enableSubstitute;
+    if (typeof d.hostName === 'string') room.hostName = text(d.hostName, 16);
   });
 
   onHost('host:clear_seat', (room, d) => {
@@ -637,6 +812,17 @@ io.on('connection', (socket) => {
     const player = playerAtSeat(room, seat);
     if (player) player.seatNumber = null;
     room.seats[seat] = null;
+  });
+
+  // 開局前由法官調整座位：兩個座位互換，也可以換到空位
+  onHost('host:move_seat', (room, d) => {
+    if (room.status === 'in-game') throw new UserError('已經開局，不能換位子');
+    const a = requireSeat(room, d.from);
+    const b = requireSeat(room, d.to);
+    const [pa, pb] = [playerAtSeat(room, a), playerAtSeat(room, b)];
+    [room.seats[a], room.seats[b]] = [room.seats[b], room.seats[a]];
+    if (pa) pa.seatNumber = b;
+    if (pb) pb.seatNumber = a;
   });
 
   onHost('host:substitute_player', (room, d) => {
@@ -667,9 +853,9 @@ io.on('connection', (socket) => {
     Object.entries(d.roleCamps && typeof d.roleCamps === 'object' ? d.roleCamps : {}).slice(0, 80)
       .forEach(([role, camp]) => { if (CAMPS.includes(camp)) camps[text(role)] = camp; });
     const config = { roles: d.roles, poolConfig: d.poolConfig || null };
+    room.roleCamps = camps; // 發牌要用陣營避開衝突，所以先設定
     deal(room, config);
     room.rawConfig = config;
-    room.roleCamps = camps;
     room.boardName = text(d.boardName, 40);
   });
   onHost('host:redraft', (room) => {
@@ -702,10 +888,7 @@ io.on('connection', (socket) => {
     room.initialCounts = countCamps(room);
     if (room.isDualRole) {
       room.dualDeadline = Date.now() + DUAL_ORDER_SECONDS * 1000;
-      const deadline = room.dualDeadline;
-      setTimeout(() => {
-        if (rooms[room.roomCode] === room && room.status === 'in-game' && room.dualDeadline === deadline) { lockAllOrders(room); push(room); }
-      }, (DUAL_ORDER_SECONDS + 1) * 1000).unref();
+      lockWhenDue(room);
     }
     note(room, '開局');
     effect(room, 'started');
@@ -713,11 +896,15 @@ io.on('connection', (socket) => {
 
   /* ===== 法官：存活、自爆、決鬥 ===== */
   onHost('host:set_alive', (room, d) => {
-    requireInGame(room);
+    requirePlaying(room);
     const seat = requireSeat(room, d.seat);
+    const dualNow = room.playerDualRoles[seat];
+    if (d.alive && isAlive(room, seat) && dualNow?.lives !== 1) return false; // 本來就存活
     if (d.alive) { bringBack(room, seat); note(room, `${seat} 號${room.playerDualRoles[seat] ? '還一條命' : '恢復存活'}`); } else {
+      const camp = seatCamp(room, seat, room.draftRoles[seat]);
       const result = knock(room, seat, d.reason === 'exile' ? 'exile' : 'other');
       if (!result) return false;
+      if (d.reason === 'exile') room.used.exiled = { day: room.dayNumber, seat, camp }; // 守墓人要看
       note(room, `${d.reason === 'exile' ? '放逐：' : ''}${outText(seat, result)}`);
       if (result === 'life') effect(room, 'life', { seat });
     }
@@ -734,7 +921,7 @@ io.on('connection', (socket) => {
   }, { undo: (d) => `調整 ${d.seat} 號陣營` });
 
   onHost('host:wolf_explode', (room, d) => {
-    requireInGame(room);
+    requirePlaying(room);
     const seat = requireSeat(room, d.seat);
     if (!isAlive(room, seat)) throw new UserError(`${seat} 號已經出局`);
     if (room.phase === 'night') throw new UserError('夜晚不能自爆');
@@ -751,32 +938,51 @@ io.on('connection', (socket) => {
   }, { undo: (d) => `${d.seat} 號自爆` });
 
   onHost('host:knight_duel', (room, d) => {
-    requireInGame(room);
+    requirePlaying(room);
     const knight = requireSeat(room, d.knight);
     const target = requireSeat(room, d.target);
+    if (room.phase === 'night') throw new UserError('夜晚不能決鬥');
     if (knight === target) throw new UserError('騎士不能決鬥自己');
     if (!isAlive(room, knight) || !isAlive(room, target)) throw new UserError('決鬥雙方都必須存活');
-    const hit = seatCamp(room, target, room.draftRoles[target]) === 'wolf';
+    const hit = activeCards(room, target).some((x) => seatCamp(room, target, x) === 'wolf');
     const loser = hit ? target : knight;
-    const result = knock(room, loser, 'other');
+    const result = knock(room, loser, 'duel');
     room.ballot = null;
     note(room, `騎士 ${knight} 號決鬥 ${target} 號，${outText(loser, result)}`);
     effect(room, 'duel', { knight, target, hit, loser, result });
     updateSuggestion(room);
   }, { undo: '騎士決鬥' });
 
+  // 白痴被放逐時翻牌：免疫放逐，之後不能投票
+  onHost('host:reveal_idiot', (room, d) => {
+    requirePlaying(room);
+    const seat = requireSeat(room, d.seat);
+    if (!isAlive(room, seat) || !activeCards(room, seat).includes('白痴') || room.revealed[seat]) throw new UserError(`${seat} 號不能翻牌`);
+    room.revealed[seat] = '白痴';
+    note(room, `放逐：${seat} 號翻牌為白痴，免疫放逐`);
+    effect(room, 'reveal', { seat, role: '白痴' });
+    updateSuggestion(room);
+  }, { undo: (d) => `${d.seat} 號翻牌` });
+
   // 開槍：targets 空的代表不開槍
   onHost('host:shoot', (room, d) => {
-    requireInGame(room);
+    requirePlaying(room);
     const seat = requireSeat(room, d.seat);
-    const gun = room.guns.find((g) => g.seat === seat);
+    const gun = room.guns.find((g) => g.seat === seat && (g.kind || '') === (d.kind || ''));
     if (!gun) throw new UserError(`${seat} 號目前沒有要處理的開槍`);
     const targets = [...new Set((Array.isArray(d.targets) ? d.targets : []).map((s) => requireSeat(room, s)))];
     if (targets.length > gun.shots) throw new UserError(`最多帶走 ${gun.shots} 名玩家`);
     if (targets.includes(seat) || targets.some((s) => !isAlive(room, s))) throw new UserError('只能帶走其他存活的玩家');
     room.guns = room.guns.filter((g) => g !== gun);
-    if (targets.length) {
-      const results = targets.map((s) => ({ seat: s, result: knock(room, s, 'other') }));
+    if (gun.kind === 'charm') {
+      if (targets.length && targets[0] !== gun.target) throw new UserError('殉情的對象不正確');
+      if (targets.length) {
+        const result = knock(room, gun.target, 'charm');
+        note(room, `${gun.target} 號殉情，${outText(gun.target, result)}`);
+        effect(room, 'charm', { seat: gun.target, result });
+      } else note(room, `${gun.target} 號沒有殉情`);
+    } else if (targets.length) {
+      const results = targets.map((s) => ({ seat: s, result: knock(room, s, 'shot') }));
       note(room, `${seat} 號（${gun.role}）發動技能，${results.map((r) => outText(r.seat, r.result)).join('、')}`);
       effect(room, 'shoot', { seat, results });
     } else note(room, `${seat} 號（${gun.role}）沒有開槍`);
@@ -784,7 +990,7 @@ io.on('connection', (socket) => {
   }, { undo: (d) => (d.targets?.length ? `${d.seat} 號開槍` : `${d.seat} 號不開槍`) });
   // 親傳、贈與獵槍等情況：由法官讓已出局的玩家開槍
   onHost('host:give_gun', (room, d) => {
-    requireInGame(room);
+    requirePlaying(room);
     const seat = requireSeat(room, d.seat);
     if (room.guns.some((g) => g.seat === seat)) return false;
     room.guns.push({ seat, role: room.draftRoles[seat], shots: 1, can: true, why: '由法官開啟' });
@@ -805,7 +1011,7 @@ io.on('connection', (socket) => {
 
   /* ===== 法官：日夜 ===== */
   onHost('host:start_night', (room) => {
-    requireInGame(room);
+    requirePlaying(room);
     if (room.phase === 'night') return false;
     if (room.stage === 'sheriff') throw new UserError('昨晚的死訊還沒公布，請先結束警長競選');
     lockAllOrders(room);
@@ -826,7 +1032,7 @@ io.on('connection', (socket) => {
     room.scratch = {};
   });
   onHost('host:finish_night', (room, d) => {
-    requireInGame(room);
+    requirePlaying(room);
     if (room.phase !== 'night') throw new UserError('現在不是夜晚');
     const casualties = [...new Set((Array.isArray(d.casualties) ? d.casualties : []).map((s) => requireSeat(room, s)))].filter((s) => isAlive(room, s));
     const night = room.scratch.night || {};
@@ -841,9 +1047,24 @@ io.on('connection', (socket) => {
     });
     // 出局原因用來判斷能不能開槍；舊版網頁沒有傳，就從狼刀和毒藥推算
     const causes = {};
-    if (d.causes && typeof d.causes === 'object') Object.entries(d.causes).forEach(([s, c]) => { if (['wolf', 'poison', 'dream'].includes(c)) causes[requireSeat(room, s)] = c; });
+    if (d.causes && typeof d.causes === 'object') Object.entries(d.causes).forEach(([s, c]) => { if (['wolf', 'poison', 'dream', 'charm'].includes(c)) causes[requireSeat(room, s)] = c; });
     else { if (night.kill) causes[night.kill] = 'wolf'; if (night.poison) causes[night.poison] = 'poison'; }
-    room.nightInfo = { causes };
+    // 其他角色的記憶：不能連續的對象、用過的技能、榜樣、學習對象，以及今天生效的詛咒、禁言、魅惑
+    const seatOrNull = (v) => (v ? requireSeat(room, v) : null);
+    const memo = d.memo && typeof d.memo === 'object' ? d.memo : {};
+    const table = (v, f) => Object.fromEntries(Object.entries(v && typeof v === 'object' ? v : {}).slice(0, 20).map(([k, x]) => [text(k), f(x)]));
+    Object.assign(room.used, {
+      last: table(memo.last, seatOrNull),
+      once: { ...room.used.once, ...table(memo.once, Boolean) },
+      idols: { ...room.used.idols, ...table(memo.idols, seatOrNull) },
+      learned: { ...room.used.learned, ...table(memo.learned, (x) => text(x)) },
+      charmed: seatOrNull(memo.charmed),
+      cursed: seatOrNull(memo.cursed),
+      silenced: seatOrNull(memo.silenced),
+      bear: ['roar', 'quiet'].includes(memo.bear) ? memo.bear : null
+    });
+    const twice = room.dualMode === 'both' && Array.isArray(d.twice) ? d.twice.slice(0, 20).map((x) => requireSeat(room, x)) : [];
+    room.nightInfo = { causes, twice };
     if (room.enableSheriff && !room.sheriffElectionDone && !room.isSimpleMode) {
       room.pendingCasualties = casualties;
       room.stage = 'sheriff';
@@ -861,7 +1082,7 @@ io.on('connection', (socket) => {
     applyDawn(room, room.pendingCasualties || []);
   }, { undo: '結束警長競選' });
   onHost('host:update_sheriff', (room, d) => {
-    requireInGame(room);
+    requirePlaying(room);
     room.sheriffSeat = d.seat ? requireSeat(room, d.seat) : null;
     if (!room.stage) room.sheriffElectionDone = true;
     note(room, room.sheriffSeat ? `警徽移交給 ${room.sheriffSeat} 號` : '撕毀警徽');
@@ -870,7 +1091,7 @@ io.on('connection', (socket) => {
 
   /* ===== 法官：投票、發言 ===== */
   onHost('host:save_vote', (room, d) => {
-    requireInGame(room);
+    requirePlaying(room);
     const r = d.record || {};
     const list = (Array.isArray(r.records) ? r.records : []).slice(0, 20).map((x) => ({
       target: requireSeat(room, x.target),
@@ -900,7 +1121,7 @@ io.on('connection', (socket) => {
     if (d.type === 'sheriff' && room.stage !== 'sheriff') throw new UserError('目前不在警長競選');
     const pick = (list) => [...new Set((Array.isArray(list) ? list : []).map((s) => requireSeat(room, s)))].filter((s) => isAlive(room, s)).sort((a, b) => a - b);
     const targets = pick(d.targets);
-    const voters = pick(d.voters);
+    const voters = pick(d.voters).filter((x) => !room.revealed[x]);
     if (!targets.length || !voters.length) throw new UserError('沒有可以投票的人或對象');
     room.ballot = { id: token(), type: d.type, isPk: Boolean(d.isPk), anonymous: d.anonymous === true, targets, voters, votes: {} };
     effect(room, 'ballot');
@@ -939,7 +1160,10 @@ io.on('connection', (socket) => {
   onHost('host:timer', (room, d) => {
     const t = room.timer;
     if (d.action === 'start') startTimer(room, timerLeft(room) / 1000 || t.length);
-    else if (d.action === 'pause') { t.left = Math.ceil(timerLeft(room) / 1000); t.endAt = null; } else if (d.action === 'reset') stopTimer(room);
+    else if (d.action === 'add') {
+      const more = Math.min(300, Math.max(5, Math.round(Number(d.seconds)) || 30));
+      if (t.endAt && timerLeft(room) > 0) { t.endAt += more * 1000; t.budget = (t.budget || 0) + more * 1000; } else startTimer(room, (t.endAt ? 0 : t.left === t.length ? 0 : t.left) + more);
+    } else if (d.action === 'pause') { bankSpeech(room); t.left = Math.ceil(timerLeft(room) / 1000); t.endAt = null; } else if (d.action === 'reset') stopTimer(room);
     else if (d.action === 'set') {
       const n = Math.round(Number(d.seconds));
       if (!(n >= 5 && n <= 600)) throw new UserError('秒數要在 5 到 600 之間');
@@ -975,9 +1199,10 @@ io.on('connection', (socket) => {
     room.phase = 'day';
     stopTimer(room);
     effect(room, 'ended', { winner: d.winner });
-    if (RECORD_URL && d.record !== false) {
+    if (d.record !== false) {
       room.record = buildRecord(room, d.camps);
-      saveRecord(room);
+      remember(room.record);
+      if (RECORD_URL) saveRecord(room);
     }
   }, { undo: '公布結果' });
   onHost('host:retry_record', (room) => {
@@ -996,6 +1221,72 @@ io.on('connection', (socket) => {
     room.draftRoles = {};
     // 還沒進來接手的替補座位清空，讓大家可以重新選位
     seatList(room).forEach((s) => { if (room.seats[s] && !room.seats[s].playerToken) room.seats[s] = null; });
+  });
+
+  /* ===== 大螢幕 ===== */
+  on('screen:join', (d) => {
+    if ((socket.data.badTries || 0) >= 10) throw new UserError('嘗試次數過多，請重新整理後再試');
+    const room = rooms[text(d.roomCode, 6)];
+    if (!room) { socket.data.badTries = (socket.data.badTries || 0) + 1; throw new UserError('找不到這個房間', 'not_found'); }
+    if (room.password && text(d.password, 4) !== room.password) { socket.data.badTries = (socket.data.badTries || 0) + 1; throw new UserError('請輸入房間密碼', 'password'); }
+    if (!screens.has(room.roomCode)) screens.set(room.roomCode, new Set());
+    screens.get(room.roomCode).add(socket.id);
+    socket.join(room.roomCode);
+    socket.emit('screen:state', publicView(room));
+  });
+
+  /* ===== 主控端 ===== */
+  on('admin:login', (d) => {
+    if (!ADMIN_KEY) throw new UserError('主控端還沒啟用，請先在伺服器設定 ADMIN_KEY', 'disabled');
+    if (Date.now() < adminGuard.until) throw new UserError('輸入錯誤太多次，請等 1 分鐘再試');
+    const a = crypto.createHash('sha256').update(text(d.key, 100)).digest();
+    const b = crypto.createHash('sha256').update(ADMIN_KEY).digest();
+    if (!crypto.timingSafeEqual(a, b)) {
+      adminGuard.fails += 1;
+      if (adminGuard.fails >= 8) Object.assign(adminGuard, { fails: 0, until: Date.now() + 60 * 1000 });
+      throw new UserError('密碼不正確', 'denied');
+    }
+    adminGuard.fails = 0;
+    return { token: adminToken() };
+  });
+  const onAdmin = (event, handler) => on(event, (d) => {
+    if (!isAdmin(d.token)) throw new UserError('請重新登入主控端', 'denied');
+    return handler(d);
+  });
+  const adminRoom = (d) => {
+    const room = rooms[text(d.roomCode, 6)];
+    if (!room) throw new UserError('這個房間已經結束', 'not_found');
+    return room;
+  };
+  onAdmin('admin:watch', () => { adminSockets.add(socket.id); socket.emit('admin:state', adminView()); });
+  // 開桌：先建立房間，法官再用房號和接管碼接手
+  onAdmin('admin:create_rooms', (d) => {
+    const list = (Array.isArray(d.rooms) ? d.rooms : []).slice(0, 10);
+    if (!list.length) throw new UserError('請至少開一桌');
+    const made = list.map((x) => makeRoom(x && typeof x === 'object' ? x : {}));
+    touchAdmin();
+    return { rooms: made.map((r) => ({ roomCode: r.roomCode, label: r.label, pin: r.hostPin })) };
+  });
+  onAdmin('admin:room_pin', (d) => {
+    const room = adminRoom(d);
+    if (room.hasHost) { note(room, '主控端查看了接管碼'); if (room.hostSocketId) io.to(room.hostSocketId).emit('effect', { type: 'pin_viewed' }); push(room); }
+    return { pin: room.hostPin };
+  });
+  onAdmin('admin:announce', (d) => {
+    const message = text(d.message, 80);
+    if (!message) throw new UserError('請輸入公告內容');
+    const list = d.roomCode ? [adminRoom(d)] : Object.values(rooms);
+    list.forEach((room) => effect(room, 'announce', { message }));
+    return { count: list.length };
+  });
+  onAdmin('admin:close_room', (d) => { removeRoom(adminRoom(d), '社長已經關閉這個房間'); });
+  socket.on('admin:games', async (d, ack) => {
+    if (typeof ack !== 'function') return;
+    if (!isAdmin(d?.token)) { ack({ ok: false, code: 'denied', message: '請重新登入主控端' }); return; }
+    try { ack({ ok: true, games: await allGames(), saved: Boolean(RECORD_URL) }); } catch (e) {
+      console.warn('[試算表] 歷史', e.message);
+      ack({ ok: true, games: [...recent].reverse(), saved: false, warning: '讀不到試算表，目前只有這次開機後的對局' });
+    }
   });
 
   /* ===== 玩家 ===== */
@@ -1054,6 +1345,8 @@ io.on('connection', (socket) => {
     const seat = requireSeat(room, d.seat);
     const owner = room.seats[seat];
     if (owner && owner.playerToken !== player.playerToken) throw new UserError('這個座位已經有人了');
+    // 發牌預覽時牌已經照座位分好，已入座的人不能自己換；沒位子的人仍可補進空位
+    if (room.status === 'draft' && player.seatNumber && player.seatNumber !== seat) throw new UserError('法官正在發牌，要換位子請跟法官說');
     if (player.seatNumber) room.seats[player.seatNumber] = null;
     room.seats[seat] = { playerToken: player.playerToken, nickname: player.nickname };
     player.seatNumber = seat;
@@ -1098,19 +1391,27 @@ io.on('connection', (socket) => {
   });
 
   socket.on('disconnect', () => {
+    adminSockets.delete(socket.id);
+    screens.forEach((set, code) => { if (set.delete(socket.id) && !set.size) screens.delete(code); });
     Object.values(rooms).forEach((room) => {
-      let changed = false;
-      if (room.hostSocketId === socket.id) room.hostSocketId = null;
-      Object.values(room.players).forEach((p) => { if (p.socketId === socket.id) { p.socketId = null; changed = true; } });
-      if (changed) { const t = room.lastActive; push(room); room.lastActive = t; }
+      try {
+        let changed = false;
+        if (room.hostSocketId === socket.id) { room.hostSocketId = null; touchAdmin(); }
+        Object.values(room.players).forEach((p) => { if (p.socketId === socket.id) { p.socketId = null; changed = true; } });
+        if (changed) { const t = room.lastActive; push(room); room.lastActive = t; }
+      } catch (e) { console.error('[斷線處理]', room.roomCode, e); }
     });
   });
 });
 
 // 清掉超過 12 小時沒有動作的房間
 setInterval(() => {
-  Object.values(rooms).forEach((r) => { if (Date.now() - r.lastActive > ROOM_IDLE_MS) delete rooms[r.roomCode]; });
+  Object.values(rooms).forEach((r) => { if (Date.now() - r.lastActive > ROOM_IDLE_MS) removeRoom(r, '房間太久沒有使用，已經自動關閉'); });
 }, 30 * 60 * 1000).unref();
+
+// 最後一道保險：單一錯誤只記錄下來，不讓所有桌一起斷線
+process.on('uncaughtException', (e) => console.error('[未處理的錯誤]', e));
+process.on('unhandledRejection', (e) => console.error('[未處理的錯誤]', e));
 
 const PORT = process.env.PORT || 3001;
 server.listen(PORT, () => console.log(`伺服器運行中：http://localhost:${PORT}`));

@@ -5,6 +5,7 @@ import { send } from '../lib/connection';
 import { useCountdown } from '../lib/useCountdown';
 import { vibrate } from '../lib/sound';
 import { VoteRecord } from '../components/VoteHistoryModal';
+import { LogList } from '../components/LogList';
 
 export function PlayerLogin({ invite, busy, onJoin, onBack, onScan }) {
   const [code, setCode] = useState(invite?.roomCode || '');
@@ -65,17 +66,17 @@ function HoldToSee({ label, children }) {
   );
 }
 
-function DualOrder({ dual, act }) {
+function DualOrder({ dual, act, both }) {
   const [swap, setSwap] = useState(false);
   const [left, setLeft] = useState(dual.secondsLeft);
   useEffect(() => { const t = setInterval(() => setLeft((x) => Math.max(0, x - 1)), 1000); return () => clearInterval(t); }, []);
   const [a, b] = swap ? [dual.roles[1], dual.roles[0]] : dual.roles;
   return (
     <div className="card stack" style={{ borderColor: 'var(--warn)' }}>
-      <div className="center-text"><h3 className="warn">排定兩張身分的順序</h3><p className="small muted">剩 {left} 秒，時間到就照發牌時的順序鎖定。</p></div>
+      <div className="center-text"><h3 className="warn">{both ? '先失去哪一張？' : '排定兩張身分的順序'}</h3>{both && <p className="small">兩張的能力同時有效。第一次受到傷害時，會先失去擋刀卡。</p>}<p className="small muted">剩 {left} 秒，時間到就照發牌時的順序鎖定。</p></div>
       <HoldToSee label="按住看牌">
-        <span className="muted small">先生效</span><span className="bold" style={{ fontSize: '1.5rem' }}>{a}</span>
-        <span className="muted small">第一張出局後才生效</span><span className="bold" style={{ fontSize: '1.2rem' }}>{b}</span>
+        <span className="muted small">{both ? '擋刀卡（先失去）' : '先生效'}</span><span className="bold" style={{ fontSize: '1.5rem' }}>{a}</span>
+        <span className="muted small">{both ? '留到最後' : '第一張出局後才生效'}</span><span className="bold" style={{ fontSize: '1.2rem' }}>{b}</span>
       </HoldToSee>
       <button type="button" className="btn" onClick={() => setSwap(!swap)}><Shuffle size={16} />對調順序{swap && '（已對調）'}</button>
       <button type="button" className="btn primary big" onClick={() => act('player:lock_role_order', { swap })}>確認並鎖定</button>
@@ -125,7 +126,7 @@ export function PlayerGame({ state, act, open }) {
   return (
     <div className="page" style={{ maxWidth: 440, flex: 1 }}>
       <div className="row between wrap">
-        <span className="row bold">{dead ? <Skull size={18} className="danger" /> : null}{state.mySeat} 號{dead ? '（已出局）' : ''}{state.mySeat === state.sheriffSeat && <span className="chip warn"><Crown size={13} />警長</span>}</span>
+        <span className="row bold">{dead ? <Skull size={18} className="danger" /> : null}{state.mySeat} 號{dead ? '（已出局）' : state.revealed?.[state.mySeat] ? '（已翻牌）' : ''}{state.mySeat === state.sheriffSeat && <span className="chip warn"><Crown size={13} />警長</span>}</span>
         <span className="muted small">{state.dayNumber ? `第 ${state.dayNumber} 天` : '看牌時間'}</span>
       </div>
       <div className="row wrap" style={{ gap: '.4rem' }}>
@@ -142,12 +143,19 @@ export function PlayerGame({ state, act, open }) {
             <div className="grid3">
               {Object.entries(state.ghostRoles).map(([s, role]) => <div key={s} className={`tile ${state.playerStatus[s]?.isAlive ? '' : 'out'}`}><span className="sub">{s} 號</span><span style={{ color: CAMP[campOf(role.split('＋')[0], state.roleCamps)].color }}>{role}</span><span className="sub">{state.playerStatus[s]?.isAlive ? '存活' : '出局'}</span></div>)}
             </div>
+            {state.log?.length > 0 && <details className="card"><summary>夜間軌跡與事件紀錄</summary><div className="stack" style={{ marginTop: '.6rem' }}><LogList log={state.log} /></div></details>}
           </>
-        ) : dual && !dual.locked ? <DualOrder dual={dual} act={act} /> : (
+        ) : dual && !dual.locked ? <DualOrder dual={dual} act={act} both={state.dualMode === 'both'} /> : (
           <HoldToSee label="按住看身分">
-            <span className="muted small">{dual ? (dual.lives === 2 ? '目前生效的身分' : '第一張已出局，現在是') : '你的身分'}</span>
-            <span className="bold accent" style={{ fontSize: '2rem' }}>{state.myRole}</span>
-            {dual?.lives === 2 && <span className="muted small">下一張：{dual.roles[1]}</span>}
+            {dual?.lives === 2 && state.dualMode === 'both' ? <>
+              <span className="muted small">兩張同時生效</span>
+              <span className="bold accent" style={{ fontSize: '1.7rem' }}>{dual.roles.join('＋')}</span>
+              <span className="muted small">擋刀卡（先失去）：{dual.roles[0]}</span>
+            </> : <>
+              <span className="muted small">{dual ? (dual.lives === 2 ? '目前生效的身分' : '第一張已出局，現在是') : '你的身分'}</span>
+              <span className="bold accent" style={{ fontSize: '2rem' }}>{state.myRole}</span>
+              {dual?.lives === 2 && <span className="muted small">下一張：{dual.roles[1]}</span>}
+            </>}
           </HoldToSee>
         )}
       </div>

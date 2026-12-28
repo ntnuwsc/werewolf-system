@@ -5,8 +5,8 @@
  * 這個網址等於寫入權限，不要公開。
  */
 const TABS = {
-  對局: ['對局編號', '日期', '版型', '人數', '規則', '天數', '勝方', '結束原因'],
-  玩家紀錄: ['對局編號', '日期', '版型', '座位', '名字', '社員', '身分', '陣營', '結果', '勝（1）負（0）'],
+  對局: ['對局編號', '日期', '版型', '人數', '規則', '天數', '勝方', '結束原因', '桌名', '法官', '時長（分）'],
+  玩家紀錄: ['對局編號', '日期', '版型', '座位', '名字', '社員', '身分', '陣營', '結果', '勝（1）負（0）', '發言秒數', '放逐投票次數', '投中狼人次數'],
   名冊: ['名字', '備註'],
   統計: []
 };
@@ -21,6 +21,7 @@ function doPost(e) {
     const book = setup();
     if (data.type === 'game') saveGame(book, data);
     else if (data.type === 'void') removeGame(book, data.id);
+    else if (data.type === 'history') return reply({ ok: true, games: history(book) });
     else if (data.type === 'roster') return reply({ ok: true, names: roster(book) });
     else throw new Error('不認得的類型');
     return reply({ ok: true });
@@ -57,9 +58,9 @@ function saveGame(book, g) {
   removeGame(book, g.id);
   const members = new Set(roster(book));
   const when = new Date(g.at);
-  append(book.getSheetByName('對局'), [[g.id, when, safe(g.board), g.seats, (g.winRule === 'all_kill' ? '屠城' : '屠邊') + (g.dual ? '・雙身分' : ''), g.days || '', WINNER[g.winner] || '', safe(g.reason)]]);
+  append(book.getSheetByName('對局'), [[g.id, when, safe(g.board), g.seats, (g.winRule === 'all_kill' ? '屠城' : '屠邊') + (g.dual ? '・雙身分' : ''), g.days || '', WINNER[g.winner] || '', safe(g.reason), safe(g.label), safe(g.host), g.minutes || '']]);
   append(book.getSheetByName('玩家紀錄'), g.players.map((p) => [
-    g.id, when, safe(g.board), p.seat, safe(p.name), members.has(p.name) ? '是' : '', safe(p.role), CAMP[p.camp] || '', p.alive ? '存活' : '出局', p.win === null ? '' : p.win ? 1 : 0
+    g.id, when, safe(g.board), p.seat, safe(p.name), members.has(p.name) ? '是' : '', safe(p.role), CAMP[p.camp] || '', p.alive ? '存活' : '出局', p.win === null ? '' : p.win ? 1 : 0, p.speech || 0, p.votes || 0, p.votesOnWolf || 0
   ]));
 }
 
@@ -71,6 +72,28 @@ function removeGame(book, id) {
     const ids = sheet.getRange(2, 1, last - 1, 1).getValues();
     for (let i = ids.length - 1; i >= 0; i--) if (String(ids[i][0]) === String(id)) sheet.deleteRow(i + 2);
   });
+}
+
+// 給主控端統計用：讀回最近 1000 場
+function history(book) {
+  const read = (name) => {
+    const sheet = book.getSheetByName(name);
+    const last = sheet.getLastRow();
+    return last < 2 ? [] : sheet.getRange(2, 1, last - 1, TABS[name].length).getValues();
+  };
+  const key = (map, v) => Object.keys(map).find((k) => map[k] === v) || null;
+  const iso = (v) => { const d = new Date(v); return isNaN(d) ? null : d.toISOString(); };
+  const byId = {};
+  const games = read('對局').slice(-1000).filter((r) => r[0] && iso(r[1])).map((r) => {
+    const g = { id: String(r[0]), at: iso(r[1]), board: String(r[2]), seats: Number(r[3]), dual: String(r[4]).includes('雙身分'), days: Number(r[5]) || 0, winner: key(WINNER, r[6]), reason: String(r[7] || ''), label: String(r[8] || ''), host: String(r[9] || ''), minutes: Number(r[10]) || null, players: [] };
+    byId[g.id] = g;
+    return g;
+  });
+  read('玩家紀錄').forEach((r) => {
+    const g = byId[String(r[0])];
+    if (g) g.players.push({ seat: Number(r[3]), name: String(r[4]), role: String(r[6]), camp: key(CAMP, r[7]), alive: r[8] === '存活', win: r[9] === '' ? null : Number(r[9]) === 1, speech: Number(r[10]) || 0, votes: Number(r[11]) || 0, votesOnWolf: Number(r[12]) || 0 });
+  });
+  return games;
 }
 
 function roster(book) {

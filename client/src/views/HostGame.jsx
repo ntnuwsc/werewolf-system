@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { BookOpen, Compass, Crown, Flame, History, ListChecks, MoonStar, Pause, Play, QrCode, RotateCcw, Sun, Swords, Timer, Trophy, Undo2, Vote, Award, Crosshair } from 'lucide-react';
+import { BookOpen, Compass, Crown, Flame, Heart, History, ListChecks, MoonStar, QrCode, RotateCcw, ScrollText, Sun, Swords, Trophy, Undo2, Vote, Award, Crosshair } from 'lucide-react';
 import { Modal, SeatGrid } from '../components/ui';
 import DualWheelModal from '../components/DualWheelModal';
 import DayVoteModal from '../components/DayVoteModal';
@@ -8,12 +8,14 @@ import NightWizardModal from '../components/NightWizardModal';
 import WolfExplodeModal from '../components/WolfExplodeModal';
 import GunModal from '../components/GunModal';
 import KnightDuelModal from '../components/KnightDuelModal';
+import LogModal from '../components/LogList';
+import SpeechTimer from '../components/SpeechTimer';
+import { clock } from '../lib/format';
 import { PinCard } from './HostViews';
-import { CAMP, CAMP_ORDER, campOf, roleInfo } from '../lib/handbook';
+import { CAMP, CAMP_ORDER, campOf, canonRole, roleInfo } from '../lib/handbook';
 import { send } from '../lib/connection';
-import { playSound } from '../lib/sound';
-import { save } from '../lib/storage';
-import { useCountdown } from '../lib/useCountdown';
+import { AMBIENCE, playSound, setAmbienceVolume, startAmbience, stopAmbience } from '../lib/sound';
+import { load, save } from '../lib/storage';
 
 // 進行到一半的內容（夜間選擇、計票）：本機先更新讓操作順手，同時存到伺服器
 function useScratch(state, creds) {
@@ -43,32 +45,21 @@ function useScratch(state, creds) {
   return [value, patch];
 }
 
-const PRESETS = [30, 60, 90, 120, 150];
-function SpeechTimer({ timer, act }) {
-  const { length, running } = timer;
-  const left = useCountdown(timer, (s) => {
-    if (s === 30) playSound(320, 'sine', 0.2);
-    if (s <= 5 && s > 0) playSound(650, 'triangle', 0.08);
-    if (s === 0) playSound(880, 'sawtooth', 0.45);
-  });
-  const active = running && left > 0;
-  const go = (action, seconds) => act('host:timer', { action, seconds });
-  const choose = (sec) => { save('f2f_timer', sec); go('set', sec); };
-  const custom = () => { const n = Number(window.prompt('設定秒數（5–600）', length)); if (n >= 5 && n <= 600) choose(Math.round(n)); };
+// 夜間環境音：從法官的裝置播放，入夜開始、天亮停止
+function Ambience({ night }) {
+  const [kind, setKind] = useState(() => (AMBIENCE[load('f2f_ambience')] ? load('f2f_ambience') : 'off'));
+  const [volume, setVolume] = useState(() => { const v = Number(load('f2f_volume', 50)); return v >= 0 && v <= 100 ? v : 50; });
+  const vol = useRef(volume);
+  useEffect(() => { if (night) startAmbience(kind, vol.current / 100); else stopAmbience(); return stopAmbience; }, [night, kind]);
+  const louder = (v) => { vol.current = v; setVolume(v); save('f2f_volume', v); setAmbienceVolume(v / 100); };
   return (
-    <div className="card stack">
-      <div className="row between">
-        <span className="row bold"><Timer size={20} className="accent" /><span style={{ fontSize: '1.9rem', fontVariantNumeric: 'tabular-nums' }} className={left <= 5 ? 'danger' : ''}>{left}</span><span className="muted small">秒</span></span>
-        <span className="row">
-          <button type="button" className={`btn ${active ? 'warn' : 'primary'}`} onClick={() => go(active ? 'pause' : 'start')}>{active ? <Pause size={16} /> : <Play size={16} />}{active ? '暫停' : '開始'}</button>
-          <button type="button" className="btn" onClick={() => go('reset')}>重置</button>
-        </span>
+    <details className="card"><summary className="small">夜間環境音：{AMBIENCE[kind]}</summary>
+      <div className="stack" style={{ marginTop: '.6rem' }}>
+        <div className="row" style={{ gap: '.35rem' }}>{Object.entries(AMBIENCE).map(([k, l]) => <button key={k} type="button" className={`btn sm grow ${kind === k ? 'on' : ''}`} style={{ padding: '.3rem 0' }} onClick={() => { setKind(k); save('f2f_ambience', k); }}>{l}</button>)}</div>
+        {kind !== 'off' && <label className="row small">音量<input type="range" min="5" max="100" value={volume} onChange={(e) => louder(Number(e.target.value))} style={{ flex: 1 }} /></label>}
+        <p className="muted small">入夜後由你的裝置播放，用來蓋掉走動聲；天亮自動停止。</p>
       </div>
-      <div className="row" style={{ gap: '.35rem' }}>
-        {PRESETS.map((s) => <button key={s} type="button" className={`btn sm grow ${length === s ? 'on' : ''}`} style={{ padding: '.3rem 0' }} onClick={() => choose(s)}>{s}</button>)}
-        <button type="button" className={`btn sm grow ${PRESETS.includes(length) ? '' : 'on'}`} style={{ padding: '.3rem 0' }} onClick={custom}>{PRESETS.includes(length) ? '自訂' : length}</button>
-      </div>
-    </div>
+    </details>
   );
 }
 
@@ -121,14 +112,19 @@ function EndGame({ state, act, onClose }) {
   const [reason, setReason] = useState(state.suggestion?.reason || '');
   const [record, setRecord] = useState(true);
   // 陣營以手冊為準，中途改變過的用法官調整後的結果
-  const camps = () => (state.isDualRole ? {} : Object.fromEntries(Object.entries(state.draftRoles).map(([s, r]) => [s, state.seatCamps[s] || campOf(r, state.roleCamps)])));
+  const base = (s) => state.seatCamps[s] || campOf(state.draftRoles[s], state.roleCamps);
+  const idol = state.used.idols?.['混血兒'];
+  const campAt = (s) => (idol && !state.seatCamps[s] && canonRole(state.draftRoles[s]) === '混血兒' ? base(idol) : base(s)); // 混血兒跟著榜樣
+  const camps = () => (state.isDualRole ? {} : Object.fromEntries(Object.keys(state.draftRoles).map((s) => [s, campAt(s)])));
+  const open = state.isDualRole ? [] : Object.keys(state.draftRoles).filter((s) => campAt(s) === 'variable');
   return (
     <Modal title="結束對局" icon={<Trophy size={20} className="warn" />} onClose={onClose}
       footer={<button type="button" className="btn primary" disabled={!winner} onClick={async () => { if (await act('host:end_game', { winner, reason, record, camps: camps() })) onClose(); }}>公布結果與全場身分</button>}>
       <p className="small muted">按下後，所有玩家的手機都會看到勝負和全場身分。</p>
       <div className="grid3">{[['good', '好人'], ['wolves', '狼人'], ['third', '第三方']].map(([k, l]) => <button key={k} type="button" className={`tile ${winner === k ? 'on' : ''}`} onClick={() => setWinner(k)}>{l}獲勝</button>)}</div>
       <input className="field" maxLength={60} placeholder="原因（可不填）" value={reason} onChange={(e) => setReason(e.target.value)} />
-      {state.recordOn && <label className="check"><input type="checkbox" checked={record} onChange={(e) => setRecord(e.target.checked)} />存到社團試算表</label>}
+      {state.recordOn && <label className="check"><input type="checkbox" checked={record} onChange={(e) => setRecord(e.target.checked)} />留下這局的統計紀錄（出席、勝負）</label>}
+      {state.recordOn && record && open.length > 0 && <p className="warn small">{open.map((s) => `${s} 號（${state.draftRoles[s]}）`).join('、')}還沒決定跟哪一邊，紀錄不會算輸贏。要算的話，先點座位調整陣營。</p>}
     </Modal>
   );
 }
@@ -155,18 +151,28 @@ export default function HostGame({ state, creds, act, open, onRole, onQr }) {
   const seats = Object.keys(state.seats).map(Number);
   const alive = seats.filter((s) => state.playerStatus[s]?.isAlive);
   const roleOf = (s) => state.draftRoles[s];
+  const both = state.isDualRole && state.dualMode === 'both';
   const dualCards = (s) => { const d = state.playerDualRoles[s]; return d ? d.roles.slice(d.activeIndex) : [roleOf(s)]; };
+  const holds = (s, role) => (both ? dualCards(s) : [roleOf(s)]).some((r) => canonRole(r) === role);
   const campAt = (s) => state.seatCamps[s] || campOf(roleOf(s), state.roleCamps);
-  const isWolf = (s) => campAt(s) === 'wolf';
+  const isWolf = (s) => campAt(s) === 'wolf' || (both && !state.seatCamps[s] && dualCards(s).some((r) => campOf(r, state.roleCamps) === 'wolf'));
   const holdsWolf = (s) => isWolf(s) || dualCards(s).some((r) => campOf(r, state.roleCamps) === 'wolf');
   const c = state.counts;
   const unsettled = [...new Set(alive.filter((s) => ['variable', 'third'].includes(campAt(s))).map(roleOf))];
-  const knight = alive.some((s) => roleOf(s) === '騎士');
+  const knight = alive.some((s) => holds(s, '騎士'));
   const close = () => setPanel(null);
   const openWheel = (mode, list = null) => setWheel({ open: true, mode, seats: list });
   const saveVote = (record) => act('host:save_vote', { record });
   const gun = !simple && !night && !state.gameResult ? state.guns[0] : null;
   const undo = () => { if (window.confirm(`復原「${state.undoLabel}」？會回到按下之前的狀態。`)) act('host:undo'); };
+  const u = state.used;
+  const today = night || simple || state.gameResult || !state.dayNumber || state.stage === 'sheriff' ? [] : [
+    u.bear && (u.bear === 'roar' ? '熊咆哮了' : '熊沒有咆哮'),
+    u.silenced && alive.includes(u.silenced) && `${u.silenced} 號被禁言，今天不能出聲`,
+    u.cursed && alive.includes(u.cursed) && `${u.cursed} 號被烏鴉詛咒，放逐投票會自動多 1 票，投票結束才公布`,
+    u.charmed && alive.includes(u.charmed) && alive.some((s) => holds(s, '狼美人')) && `${u.charmed} 號被狼美人魅惑，狼美人出局時會提醒你處理殉情`
+  ].filter(Boolean);
+  const spoken = Object.entries(state.speech || {}).filter(([, v]) => v > 0);
   const speakerIndex = state.speechQueue.indexOf(state.currentSpeaker);
 
   const Tool = (key, icon, label, onClick, disabled) => <button key={key} type="button" className="btn grow" style={{ flexDirection: 'column', gap: '.15rem', fontSize: '.82rem', padding: '.4rem .2rem', minWidth: 62 }} disabled={disabled} onClick={onClick}>{icon}{label}</button>;
@@ -195,7 +201,8 @@ export default function HostGame({ state, creds, act, open, onRole, onQr }) {
         {Tool('wheel', <Compass size={18} className="accent" />, '轉盤', () => openWheel('all'))}
         {!simple && [
           Tool('vote', <Vote size={18} className="accent" />, '投票', () => setPanel('vote'), night),
-          Tool('hist', <History size={18} />, '紀錄', () => open('history')),
+          Tool('hist', <History size={18} />, '票型', () => open('history')),
+          Tool('log', <ScrollText size={18} />, '事件', () => setPanel('log')),
           Tool('boom', <Flame size={18} className="danger" />, '自爆', () => setPanel('explode'), night),
           state.boardConfig.includes('騎士') && Tool('duel', <Swords size={18} className="god" />, '決鬥', () => setPanel('duel'), night || !knight)
         ]}
@@ -204,9 +211,9 @@ export default function HostGame({ state, creds, act, open, onRole, onQr }) {
 
       {gun && (
         <div className="card stack" style={{ borderColor: 'var(--danger)', borderWidth: 2 }}>
-          <span className="row bold"><Crosshair size={18} className="danger" />{gun.seat} 號（{gun.role}）出局</span>
+          <span className="row bold">{gun.kind === 'charm' ? <Heart size={18} className="danger" /> : <Crosshair size={18} className="danger" />}{gun.seat} 號（{gun.role}）出局</span>
           <span className={`small bold ${gun.can === false ? 'danger' : gun.can ? 'ok' : 'warn'}`}>{gun.why}</span>
-          {gun.can === false
+          {gun.kind === 'charm' ? <div className="row"><button type="button" className={`btn grow ${gun.can ? '' : 'primary'}`} onClick={() => act('host:shoot', { seat: gun.seat, kind: 'charm', targets: [] })}>不殉情</button><button type="button" className={`btn grow ${gun.can ? 'solid-danger' : ''}`} onClick={() => act('host:shoot', { seat: gun.seat, kind: 'charm', targets: [gun.target] })}>{gun.target} 號殉情出局</button></div> : gun.can === false
             ? <div className="row"><button type="button" className="btn grow" onClick={() => setPanel('gun')}>仍要開槍</button><button type="button" className="btn primary grow" onClick={() => act('host:shoot', { seat: gun.seat, targets: [] })}>知道了</button></div>
             : <div className="row"><button type="button" className="btn grow" onClick={() => act('host:shoot', { seat: gun.seat, targets: [] })}>不開槍</button><button type="button" className="btn solid-danger grow" onClick={() => setPanel('gun')}>選擇帶走誰</button></div>}
         </div>
@@ -215,6 +222,8 @@ export default function HostGame({ state, creds, act, open, onRole, onQr }) {
       {state.undoLabel && <button type="button" className="btn sm" style={{ alignSelf: 'flex-start' }} onClick={undo}><Undo2 size={15} />復原：{state.undoLabel}</button>}
 
       {state.ballot && <button type="button" className="btn on" onClick={() => setPanel(state.ballot.type === 'sheriff' ? 'sheriff' : 'vote')}>手機投票中：已投 {state.ballot.sent.length}／{state.ballot.voters.length}，點這裡開票</button>}
+
+      {today.length > 0 && <div className="card stack" style={{ gap: '.3rem' }}><span className="bold small">今天要記得（只有你看得到）</span><ul className="list small">{today.map((t) => <li key={t}>{t}</li>)}</ul></div>}
 
       <SpeechTimer timer={state.timer} act={act} />
 
@@ -225,6 +234,7 @@ export default function HostGame({ state, creds, act, open, onRole, onQr }) {
             {state.enableSpeechQueue && <span className="row"><button type="button" className="btn sm" disabled={speakerIndex === 0} onClick={() => act('host:move_speaker', { step: -1 })}>上一位</button><button type="button" className="btn sm primary" disabled={!state.currentSpeaker} onClick={() => act('host:move_speaker', { step: 1 })}>下一位</button></span>}
           </div>
           {state.enableSpeechQueue && <div className="scroll-x">{state.speechQueue.map((s, i) => <span key={s} className={`chip ${s === state.currentSpeaker ? 'on' : ''}`} style={{ opacity: !state.currentSpeaker || i < speakerIndex || !state.playerStatus[s]?.isAlive ? 0.45 : 1 }}>{s}</span>)}{!state.currentSpeaker && <span className="muted small">發言完畢</span>}</div>}
+          {spoken.length > 0 && <details className="small"><summary>每人發言總時間</summary><p className="small" style={{ marginTop: '.4rem' }}>{spoken.map(([s, v]) => `${s} 號 ${clock(v)}`).join('、')}</p><p className="muted small">開啟發言順序並使用計時器時才會計算。</p></details>}
         </div>
       )}
 
@@ -234,7 +244,7 @@ export default function HostGame({ state, creds, act, open, onRole, onQr }) {
             <span className="row bold">{night ? <MoonStar size={18} /> : <Sun size={18} className="warn" />}{night ? `第 ${state.dayNumber} 夜` : state.stage === 'sheriff' ? '警長競選中' : state.dayNumber ? `第 ${state.dayNumber} 天` : '看牌時間'}</span>
             {night ? <span className="row"><button type="button" className="btn sm" onClick={() => { if (window.confirm('取消入夜？今晚選擇的內容會清空。')) act('host:cancel_night'); }}>取消入夜</button><button type="button" className="btn sm primary" onClick={() => setPanel('night')}>夜間流程</button></span>
               : state.stage === 'sheriff' ? <button type="button" className="btn sm primary" onClick={() => setPanel('sheriff')}><Award size={15} />回到競選</button>
-                : <button type="button" className="btn primary" disabled={Boolean(state.gameResult)} onClick={() => { if (window.confirm(`${gun && gun.can !== false ? `${gun.seat} 號的開槍還沒處理。` : ''}進入黑夜？玩家手機會變成全黑。`)) act('host:start_night'); }}><MoonStar size={16} />進入黑夜</button>}
+                : <button type="button" className="btn primary" disabled={Boolean(state.gameResult)} onClick={() => { if (window.confirm(`${gun && gun.can !== false ? `${gun.seat} 號的${gun.kind === 'charm' ? '殉情' : '開槍'}還沒處理。` : ''}進入黑夜？玩家手機會變成全黑。`)) act('host:start_night'); }}><MoonStar size={16} />進入黑夜</button>}
           </div>
           {state.enableSheriff && !night && state.stage !== 'sheriff' && <div className="row between wrap"><span className="row small"><Crown size={16} className="warn" />警長：{state.sheriffSeat ? `${state.sheriffSeat} 號` : '無'}</span><button type="button" className="btn sm" onClick={() => setPanel('badge')}>移交／撕毀</button></div>}
         </div>
@@ -249,9 +259,9 @@ export default function HostGame({ state, creds, act, open, onRole, onQr }) {
           return (
             <button key={s} type="button" className={`tile ${up ? '' : 'out'}`} style={{ background: 'var(--bg-card)', minHeight: 84 }} onClick={() => setSeat(s)}>
               <span className="sub row" style={{ gap: '.3rem', maxWidth: '100%' }}>{who && <i className={`dot ${who.online ? '' : 'off'}`} title={who.online ? '連線中' : '離線'} />}<span className="ellipsis">{s} 號 {who?.nickname || ''}</span>{s === state.sheriffSeat && <Crown size={12} className="warn" />}</span>
-              {dual ? dual.roles.map((r, i) => <span key={i} style={{ color: CAMP[campOf(r, state.roleCamps)].color, textDecoration: i < 2 - dual.lives ? 'line-through' : 'none', fontWeight: i === dual.activeIndex ? 700 : 400, fontSize: '.92rem' }}>{r}</span>)
+              {dual ? dual.roles.map((r, i) => <span key={i} style={{ color: CAMP[campOf(r, state.roleCamps)].color, textDecoration: i < 2 - dual.lives ? 'line-through' : 'none', fontWeight: both || i === dual.activeIndex ? 700 : 400, fontSize: '.92rem' }}>{r}</span>)
                 : <span style={{ color: CAMP[campAt(s)].color, fontSize: '1.05rem' }}>{roleOf(s)}</span>}
-              <span className={`sub bold ${up ? 'ok' : 'danger'}`} style={{ color: up ? 'var(--ok)' : 'var(--danger)' }}>{up ? (dual ? `${dual.lives} 條命${dual.locked ? '' : '・排序中'}` : '存活') : '出局'}{state.seatCamps[s] && `・${CAMP[state.seatCamps[s]].short}`}</span>
+              <span className={`sub bold ${up ? 'ok' : 'danger'}`} style={{ color: up ? 'var(--ok)' : 'var(--danger)' }}>{up ? (dual ? `${dual.lives} 條命${dual.locked ? '' : '・排序中'}` : state.revealed?.[s] ? '已翻牌' : '存活') : '出局'}{state.seatCamps[s] && `・${CAMP[state.seatCamps[s]].short}`}</span>
             </button>
           );
         })}
@@ -259,6 +269,7 @@ export default function HostGame({ state, creds, act, open, onRole, onQr }) {
       <p className="muted small">實心綠點＝連線中，紅圈＝離線。玩家鎖定螢幕也會顯示離線，重新打開就會自動接回。</p>
 
       {state.undrawnRoles.length > 0 && <div className="inset small">沒發出的底牌：<b>{state.undrawnRoles.join('、')}</b></div>}
+      {!simple && <Ambience night={night} />}
       <PinCard pin={state.hostPin} />
       <div className="row wrap">
         <button type="button" className="btn grow" onClick={onQr}><QrCode size={16} />房號</button>
@@ -267,11 +278,12 @@ export default function HostGame({ state, creds, act, open, onRole, onQr }) {
       </div>
 
       {panel === 'night' && night && <NightWizardModal state={state} night={scratch.night || {}} onChange={(n) => patch({ night: n })} onClose={close} onRole={onRole} onFinish={(result) => act('host:finish_night', result)} />}
-      {panel === 'sheriff' && state.stage === 'sheriff' && <SheriffElectionModal ballot={state.ballot} act={act} alive={alive} value={scratch.sheriff} onChange={(v) => patch({ sheriff: v })} onClose={close} onSave={saveVote} onWheel={(l) => openWheel('sheriff', l)} onFinish={(s) => act('host:finish_election', { sheriffSeat: s })} />}
-      {panel === 'vote' && <DayVoteModal ballot={state.ballot} act={act} alive={alive} sheriffSeat={state.sheriffSeat} isDualRole={state.isDualRole} value={scratch.day} onChange={(v) => patch({ day: v })} onClose={close} onSave={saveVote} onExile={(s) => act('host:set_alive', { seat: s, alive: false, reason: 'exile' })} onWheel={(l) => openWheel('tied', l)} />}
+      {panel === 'sheriff' && state.stage === 'sheriff' && <SheriffElectionModal ballot={state.ballot} act={act} alive={alive} revealed={state.revealed || {}} value={scratch.sheriff} onChange={(v) => patch({ sheriff: v })} onClose={close} onSave={saveVote} onWheel={(l) => openWheel('sheriff', l)} onFinish={(s) => act('host:finish_election', { sheriffSeat: s })} />}
+      {panel === 'vote' && <DayVoteModal ballot={state.ballot} act={act} alive={alive} cursed={u.cursed} revealed={state.revealed || {}} isIdiot={(s) => holds(s, '白痴')} onReveal={(s) => act('host:reveal_idiot', { seat: s })} sheriffSeat={state.sheriffSeat} isDualRole={state.isDualRole} value={scratch.day} onChange={(v) => patch({ day: v })} onClose={close} onSave={saveVote} onExile={(s) => act('host:set_alive', { seat: s, alive: false, reason: 'exile' })} onWheel={(l) => openWheel('tied', l)} />}
       {panel === 'explode' && <WolfExplodeModal alive={alive} roleOf={(s) => dualCards(s).find((r) => campOf(r, state.roleCamps) === 'wolf') || roleOf(s)} isWolf={holdsWolf} onClose={close} onExplode={(s, force) => act('host:wolf_explode', { seat: s, force })} />}
-      {panel === 'duel' && <KnightDuelModal alive={alive} roleOf={roleOf} isWolf={isWolf} onClose={close} onDuel={(k, t) => act('host:knight_duel', { knight: k, target: t })} />}
-      {panel === 'gun' && gun && <GunModal key={gun.seat} gun={gun} alive={alive} onClose={close} onShoot={(targets) => act('host:shoot', { seat: gun.seat, targets })} />}
+      {panel === 'duel' && <KnightDuelModal alive={alive} roleOf={(s) => (both ? dualCards(s).join('＋') : roleOf(s))} isKnight={(s) => holds(s, '騎士')} isWolf={isWolf} onClose={close} onDuel={(k, t) => act('host:knight_duel', { knight: k, target: t })} />}
+      {panel === 'gun' && gun && gun.kind !== 'charm' && <GunModal key={gun.seat} gun={gun} alive={alive} onClose={close} onShoot={(targets) => act('host:shoot', { seat: gun.seat, targets })} />}
+      {panel === 'log' && <LogModal log={state.log} onClose={close} />}
       {panel === 'end' && <EndGame state={state} act={act} onClose={close} />}
       {panel === 'badge' && (
         <Modal title="警徽" icon={<Crown size={20} className="warn" />} onClose={close} footer={<button type="button" className="btn danger" onClick={async () => { if (await act('host:update_sheriff', { seat: null })) close(); }}>撕毀警徽</button>}>

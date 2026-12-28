@@ -6,18 +6,23 @@ import { tally, toRecord } from '../lib/votes';
 
 const EMPTY = { ballots: {}, extras: {}, pk: null, saved: false };
 
-export default function DayVoteModal({ onClose, alive, sheriffSeat, value, onChange, onSave, onExile, onWheel, isDualRole, ballot, act }) {
+export default function DayVoteModal({ onClose, alive, sheriffSeat, value, onChange, onSave, onExile, onWheel, isDualRole, ballot, act, cursed, revealed = {}, isIdiot = () => false, onReveal }) {
   const day = { ...EMPTY, ...value };
   const pk = day.pk;
   const set = (patch) => onChange({ ...day, ...patch });
   const setPk = (patch) => set({ pk: { ...pk, ...patch } });
   // PK 台上的人不投票，其他存活玩家都可以投
-  const voters = pk ? alive.filter((s) => !pk.seats.includes(s)) : alive;
-  const targets = pk ? pk.seats.filter((s) => alive.includes(s)) : alive;
+  // 翻牌的白痴不能投票，也不會再被放逐
+  const voters = alive.filter((s) => !revealed[s] && !pk?.seats.includes(s));
+  const targets = (pk ? pk.seats.filter((s) => alive.includes(s)) : alive).filter((s) => !revealed[s]);
   const box = pk || day;
-  const result = tally(targets, voters, box.ballots, box.extras, sheriffSeat);
+  // 烏鴉的詛咒自動多算 1 票
+  const crow = cursed && targets.includes(cursed) ? cursed : null;
+  const extras = crow ? { ...box.extras, [crow]: (box.extras[crow] || 0) + 1 } : box.extras;
+  const result = tally(targets, voters, box.ballots, extras, sheriffSeat);
   const tied = result.winners.length > 1;
-  const single = result.winners.length === 1 ? result.winners[0] : null;
+  const voted = Object.values(box.ballots).some(Boolean) || Object.values(box.extras).some(Boolean); // 只有詛咒的 1 票不算開始投票
+  const single = voted && result.winners.length === 1 ? result.winners[0] : null;
   const record = () => toRecord('exile', Boolean(pk), result, sheriffSeat, Boolean(box.anonymous));
   const save = async () => { if (await onSave(record())) (pk ? setPk({ saved: true }) : set({ saved: true })); };
   const exile = async () => {
@@ -25,13 +30,22 @@ export default function DayVoteModal({ onClose, alive, sheriffSeat, value, onCha
     if (!box.saved && !(await onSave(record()))) return;
     if (await onExile(single)) { onChange({}); onClose(); }
   };
+  const idiot = single && isIdiot(single);
+  const reveal = async () => {
+    if (!window.confirm(`${single} 號翻牌為白痴，免疫放逐？之後不能投票。`)) return;
+    if (!box.saved && !(await onSave(record()))) return;
+    if (await onReveal(single)) { onChange({}); onClose(); }
+  };
   return (
     <Modal title={pk ? '放逐 PK 投票' : '放逐投票'} icon={<Vote size={20} />} onClose={onClose}
       footer={<>
         <button type="button" className="btn" disabled={!result.max || box.saved || Boolean(ballot)} onClick={save}>{box.saved ? '已存檔' : '只存檔'}</button>
-        <button type="button" className="btn solid-danger" disabled={!single || Boolean(ballot)} onClick={exile}>{single ? `存檔並放逐 ${single} 號` : '尚無最高票'}</button>
+        {idiot && <button type="button" className="btn primary" disabled={Boolean(ballot)} onClick={reveal}>{single} 號翻牌免疫</button>}
+        <button type="button" className={`btn ${idiot ? 'danger' : 'solid-danger'}`} disabled={!single || Boolean(ballot)} onClick={exile}>{single ? `存檔並放逐 ${single} 號` : '尚無最高票'}</button>
       </>}>
       {pk && <p className="small">PK 台：{pk.seats.map((s) => `${s} 號`).join('、')}。台上的人不投票。</p>}
+      {idiot && <p className="inset bold warn">{single} 號是白痴，可以翻牌免疫放逐。</p>}
+      {crow && <p className="warn small bold">{crow} 號被烏鴉詛咒，已自動加 1 票。投票結束後再公布。</p>}
       <PhoneBallot ballot={ballot} act={act} type="exile" isPk={Boolean(pk)} targets={targets} voters={voters} />
       {!ballot && <VotePanel key={pk ? 'pk' : 'first'} result={result} voters={voters} ballots={box.ballots} extras={box.extras} sheriffSeat={sheriffSeat} onChange={(p) => (pk ? setPk({ ...p, saved: false }) : set({ ...p, saved: false }))} />}
       {!ballot && tied && !pk && (
