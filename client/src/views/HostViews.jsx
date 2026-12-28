@@ -2,10 +2,11 @@ import { useState } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
 import { ArrowLeft, KeyRound, QrCode, RotateCcw, Shuffle, Users, CheckCircle } from 'lucide-react';
 import { Modal } from '../components/ui';
-import { CAMP, campOf } from '../lib/handbook';
+import { CAMP, campOf, useHandbook } from '../lib/handbook';
 
-export function HostSetup({ onBack, onCreate, busy }) {
-  const [f, setF] = useState({ totalSeats: 12, winRule: 'side_kill', isSimpleMode: true, isDualRole: false, enableSheriff: true, enableSubstitute: false, usePassword: false, password: '' });
+export function HostSetup({ board, onBack, onCreate, busy }) {
+  const found = useHandbook().boards.find((b) => b.name === board);
+  const [f, setF] = useState({ totalSeats: found?.players || 12, winRule: 'side_kill', isSimpleMode: !board, isDualRole: false, enableSheriff: true, enableSubstitute: false, usePassword: false, password: '' });
   const set = (patch) => setF((p) => ({ ...p, ...patch }));
   const badPwd = f.usePassword && !/^\d{4}$/.test(f.password);
   const Check = (key, label, hint) => (
@@ -13,7 +14,7 @@ export function HostSetup({ onBack, onCreate, busy }) {
   );
   return (
     <form className="page narrow center" onSubmit={(e) => { e.preventDefault(); if (!badPwd) onCreate({ ...f, password: f.usePassword ? f.password : '' }); }}>
-      <h2 className="center-text">建立新對局</h2>
+      <div className="center-text"><h2>建立新對局</h2>{board && <p className={`small ${found ? 'accent' : 'warn'}`} style={{ marginTop: '.3rem' }}>{found ? `版型：${board}，開房後會自動選好` : `手冊裡找不到「${board}」，開房後請自己選版型`}</p>}</div>
       <label className="stack"><span className="muted small">人數</span>
         <select className="field" value={f.totalSeats} onChange={(e) => { const n = Number(e.target.value); set({ totalSeats: n, enableSheriff: n >= 10 }); }}>
           {[6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 18].map((n) => <option key={n} value={n}>{n} 人</option>)}

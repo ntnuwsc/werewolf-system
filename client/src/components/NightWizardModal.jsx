@@ -1,9 +1,10 @@
 import { useEffect, useRef } from 'react';
 import { MoonStar } from 'lucide-react';
 import { Modal, SeatGrid, RoleText } from './ui';
+import { resolveNight, swapMap } from '../lib/night';
 import { CAMP, campOf, interactions, meetsWolves, nightSteps, roleInfo, seerResult } from '../lib/handbook';
 
-// 夜間流程：順序照社團手冊的版型。守衛、狼人、女巫、預言家會自動算死訊，其他角色記錄目標
+// 夜間流程：順序照社團手冊的版型。死訊的算法在 lib/night.js，沒列在那裡的角色只記錄目標
 export default function NightWizardModal({ state, night, onChange, onClose, onFinish, onRole }) {
   const { draftRoles, playerStatus, playerDualRoles, used, totalSeats, seatCamps, roleCamps } = state;
   const seats = Array.from({ length: totalSeats }, (_, i) => i + 1);
@@ -25,15 +26,14 @@ export default function NightWizardModal({ state, night, onChange, onClose, onFi
   const activeHolder = (role) => holders([role]).some(alive);
 
   // 自動計算死訊
-  const auto = new Set();
-  const { kill, guard, saved, poison } = night;
-  if (kill) {
-    const guarded = guard === kill;
-    if (guarded === Boolean(saved)) auto.add(kill); // 都沒有 → 出局；同守同救 → 出局
-  }
-  if (poison) auto.add(poison);
+  const { kill, guard, saved, poison, dream } = night;
+  const swaps = night.swaps || {};
+  const actual = swapMap(swaps);
+  const dreamers = holders(['攝夢人']).filter(alive);
+  const { causes, dreamed, notes } = resolveNight(night, { dreamers, lastDreamed: used.lastDreamed });
   const manual = night.manual || {};
-  const casualties = seats.filter((s) => alive(s) && (manual[s] ?? auto.has(s)));
+  const casualties = seats.filter((s) => alive(s) && (manual[s] ?? Boolean(causes[s])));
+  const moved = (s) => (s && actual(s) !== s ? `（交換後實際作用在 ${actual(s)} 號）` : '');
 
   const deadWhy = (s) => (alive(s) ? '' : '已出局');
   const toggle = (key, s) => set({ [key]: night[key] === s ? null : s });
@@ -86,16 +86,49 @@ export default function NightWizardModal({ state, night, onChange, onClose, onFi
       );
     }
     if (name === '預言家') {
-      const t = night.check;
+      const t = actual(night.check);
       const camp = t && (seatCamps[t] || campOf(roleOf(t), roleCamps));
       const bad = t && seerResult(roleOf(t), camp) === 'wolf';
       const related = t ? (roleInfo(roleOf(t))?.notes || []).filter((n) => n.includes('查驗')) : [];
       return (
         <>
           <p className="small">{who(list)}</p>{idleNote}
-          <SeatGrid seats={seats} selected={t} tone={bad ? 'red' : 'green'} onPick={(s) => toggle('check', s)} disabled={(s) => deadWhy(s) || (idle ? '—' : '') || (list.includes(s) ? '自己' : '')} />
-          {t && <div className="inset center-text stack"><span className="muted small">{t} 號的查驗結果（{roleOf(t)}）</span><span className={`bold ${bad ? 'danger' : 'ok'}`} style={{ fontSize: '1.5rem' }}>{bad ? '狼人' : '好人'}</span>
+          <SeatGrid seats={seats} selected={night.check} tone={bad ? 'red' : 'green'} onPick={(s) => toggle('check', s)} disabled={(s) => deadWhy(s) || (idle ? '—' : '') || (list.includes(s) ? '自己' : '')} />
+          {t && <div className="inset center-text stack"><span className="muted small">{night.check} 號的查驗結果（{moved(night.check) && `交換後實際驗到 ${t} 號，`}{roleOf(t)}）</span><span className={`bold ${bad ? 'danger' : 'ok'}`} style={{ fontSize: '1.5rem' }}>{bad ? '狼人' : '好人'}</span>
             {related.length > 0 && <ul className="list muted" style={{ textAlign: 'left' }}>{related.map((n) => <li key={n}>{n}</li>)}</ul>}</div>}
+        </>
+      );
+    }
+    if (name === '攝夢人') return (
+      <>
+        <p className="small">{who(list)}</p>{idleNote}
+        {used.lastDreamed && <p className="warn small bold">上一晚夢遊者是 {used.lastDreamed} 號，今晚再選同一人會讓他被夢遊出局。</p>}
+        <SeatGrid seats={seats} selected={dream} tone="purple" onPick={(s) => toggle('dream', s)} disabled={(s) => deadWhy(s) || (idle ? '—' : '') || (list.includes(s) ? '自己' : '')} />
+        <p className={`small ${!dream && !idle ? 'warn bold' : 'muted'}`}>{dream ? `夢遊者：${dream} 號，免疫今晚的傷害` : idle ? '不用選擇' : '每晚必須選擇一名玩家'}</p>
+      </>
+    );
+    if (name === '魔術師' || name === '狼術師') {
+      const pair = swaps[name] || [];
+      const gone = used.swapped?.[name] || [];
+      const pick = (s) => set({ swaps: { ...swaps, [name]: pair.includes(s) ? pair.filter((x) => x !== s) : pair.length < 2 ? [...pair, s] : pair } });
+      return (
+        <>
+          <p className="small">{who(list)}</p>{idleNote}
+          <SeatGrid seats={seats} selected={pair} tone="yellow" onPick={pick} disabled={(s) => deadWhy(s) || (idle ? '—' : '') || (gone.includes(s) ? '換過了' : '')} />
+          <p className="muted small">{pair.length === 2 ? `交換 ${pair[0]} 號和 ${pair[1]} 號` : pair.length === 1 ? '還要再選一個號碼，只選一個等於不換' : '目前：不交換'}</p>
+          <p className="muted small">後面的步驟照玩家說的號碼選，程式會自動換算死訊和查驗結果。</p>
+        </>
+      );
+    }
+    if (step.roles.includes('通靈師') && !name.includes('（')) {
+      const t = actual(night.psychic);
+      const related = t ? (roleInfo('通靈師')?.notes || []).filter((n) => n.includes(roleOf(t))) : [];
+      return (
+        <>
+          <p className="small">{who(list)}</p>{idleNote}
+          <SeatGrid seats={seats} selected={night.psychic} tone="green" onPick={(s) => toggle('psychic', s)} disabled={(s) => deadWhy(s) || (idle ? '—' : '') || (list.includes(s) ? '自己' : '')} />
+          {t && <div className="inset center-text stack"><span className="muted small">{night.psychic} 號的真實身分{moved(night.psychic) && `（交換後實際驗到 ${t} 號）`}</span><span className="bold" style={{ fontSize: '1.5rem', color: CAMP[campOf(roleOf(t), roleCamps)].color }}>{roleOf(t)}</span>
+            {related.length > 0 && <ul className="list warn" style={{ textAlign: 'left' }}>{related.map((n) => <li key={n}>{n}</li>)}</ul>}</div>}
         </>
       );
     }
@@ -114,11 +147,15 @@ export default function NightWizardModal({ state, night, onChange, onClose, onFi
   };
 
   const rules = interactions(Object.values(draftRoles));
+  const pairs = Object.entries(swaps).filter(([, p]) => p.length === 2);
   const log = [
+    ...pairs.map(([k, p]) => `${k}：交換 ${p[0]} 號和 ${p[1]} 號`),
+    dream && `攝夢人：攝夢 ${dream} 號`,
     has('守衛') && `守衛：${guard ? `守護 ${guard} 號` : '空守'}`,
     `狼人：${kill ? `擊殺 ${kill} 號` : '空刀'}`,
     has('女巫') && `女巫：${saved ? `解藥救 ${kill} 號` : poison ? `毒 ${poison} 號` : '未用藥'}`,
     has('預言家') && `預言家：${night.check ? `查驗 ${night.check} 號` : '未查驗'}`,
+    night.psychic && `通靈師：查驗 ${night.psychic} 號`,
     ...Object.entries(night.picks || {}).filter(([, v]) => v.length).map(([k, v]) => `${k}：${v.join('、')} 號`)
   ].filter(Boolean);
   const guns = casualties.filter((s) => ['獵人', '狼王'].includes(roleOf(s)));
@@ -126,13 +163,15 @@ export default function NightWizardModal({ state, night, onChange, onClose, onFi
   const summary = (
     <>
       <ul className="list">{log.map((l) => <li key={l}>{l}</li>)}</ul>
-      {guard && guard === kill && saved && <p className="warn small bold">同守同救：{kill} 號仍會出局。</p>}
+      {pairs.length > 0 && <p className="small muted">以上是玩家選的號碼，下面的死訊已經換算。</p>}
+      {dreamers.length > 0 && !dream && <p className="warn small bold">攝夢人還沒選夢遊者。</p>}
+      {notes.map((n) => <p key={n} className="warn small bold">{n}</p>)}
       <div className="stack">
         <span className="bold">今晚{state.isDualRole ? '受到致命傷害' : '出局'}：<span className={casualties.length ? 'danger' : 'ok'}>{casualties.length ? casualties.map((s) => `${s} 號`).join('、') : '平安夜'}</span></span>
-        <span className="muted small">可以直接點座位修改，例如攝夢、殉情等技能造成的結果。</span>
+        <span className="muted small">可以直接點座位修改，例如殉情等其他技能造成的結果。</span>
         <SeatGrid seats={seats} selected={casualties} tone="red" onPick={(s) => set({ manual: { ...manual, [s]: !casualties.includes(s) } })} disabled={deadWhy} sub={(s) => (playerDualRoles[s]?.lives === 2 ? `${roleOf(s)}・2 命` : roleOf(s))} />
       </div>
-      {guns.map((s) => <p key={s} className="inset small bold">{s} 號{roleOf(s)}：{s === poison ? '被毒出局，不能開槍' : '天亮公布死訊後，會提醒你處理開槍'}</p>)}
+      {guns.map((s) => <p key={s} className="inset small bold">{s} 號{roleOf(s)}：{causes[s] === 'poison' ? '被毒出局，不能開槍' : causes[s] === 'dream' && roleOf(s) === '獵人' ? '被夢遊出局，不能開槍' : '天亮公布死訊後，會提醒你處理開槍'}</p>)}
       {rules.length > 0 && <details className="inset"><summary>本局角色互動判定（{rules.length}）</summary><ul className="list">{rules.map((r) => <li key={r.text}>{r.text}</li>)}</ul></details>}
     </>
   );
@@ -144,7 +183,7 @@ export default function NightWizardModal({ state, night, onChange, onClose, onFi
         <button type="button" className="btn" disabled={at === 0} onClick={() => go(at - 1)}>上一步</button>
         {at < steps.length
           ? <button type="button" className="btn primary" onClick={() => go(at + 1)}>下一步</button>
-          : <button type="button" className="btn primary" onClick={() => onFinish(casualties, log)}>{election ? '天亮，開始警長競選' : '天亮，公布死訊'}</button>}
+          : <button type="button" className="btn primary" onClick={() => onFinish({ casualties, log, causes, dreamed })}>{election ? '天亮，開始警長競選' : '天亮，公布死訊'}</button>}
       </>}>
       <div className="scroll-x" ref={strip}>
         {steps.map((s, i) => <button key={s.name + i} type="button" className={`chip ${i === at ? 'on' : ''}`} onClick={() => go(i)}>{i + 1}. {s.name}</button>)}

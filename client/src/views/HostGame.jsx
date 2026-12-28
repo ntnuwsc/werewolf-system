@@ -119,12 +119,16 @@ function SeatSheet({ seat, state, act, onClose, onRole }) {
 function EndGame({ state, act, onClose }) {
   const [winner, setWinner] = useState(state.suggestion?.winner || null);
   const [reason, setReason] = useState(state.suggestion?.reason || '');
+  const [record, setRecord] = useState(true);
+  // 陣營以手冊為準，中途改變過的用法官調整後的結果
+  const camps = () => (state.isDualRole ? {} : Object.fromEntries(Object.entries(state.draftRoles).map(([s, r]) => [s, state.seatCamps[s] || campOf(r, state.roleCamps)])));
   return (
     <Modal title="結束對局" icon={<Trophy size={20} className="warn" />} onClose={onClose}
-      footer={<button type="button" className="btn primary" disabled={!winner} onClick={async () => { if (await act('host:end_game', { winner, reason })) onClose(); }}>公布結果與全場身分</button>}>
+      footer={<button type="button" className="btn primary" disabled={!winner} onClick={async () => { if (await act('host:end_game', { winner, reason, record, camps: camps() })) onClose(); }}>公布結果與全場身分</button>}>
       <p className="small muted">按下後，所有玩家的手機都會看到勝負和全場身分。</p>
       <div className="grid3">{[['good', '好人'], ['wolves', '狼人'], ['third', '第三方']].map(([k, l]) => <button key={k} type="button" className={`tile ${winner === k ? 'on' : ''}`} onClick={() => setWinner(k)}>{l}獲勝</button>)}</div>
       <input className="field" maxLength={60} placeholder="原因（可不填）" value={reason} onChange={(e) => setReason(e.target.value)} />
+      {state.recordOn && <label className="check"><input type="checkbox" checked={record} onChange={(e) => setRecord(e.target.checked)} />存到社團試算表</label>}
     </Modal>
   );
 }
@@ -262,7 +266,7 @@ export default function HostGame({ state, creds, act, open, onRole, onQr }) {
         <button type="button" className="btn danger grow" onClick={() => { if (window.confirm('回到大廳？這局的紀錄會清空。')) act('host:reset_to_lobby'); }}><RotateCcw size={16} />回大廳</button>
       </div>
 
-      {panel === 'night' && night && <NightWizardModal state={state} night={scratch.night || {}} onChange={(n) => patch({ night: n })} onClose={close} onRole={onRole} onFinish={(casualties, log) => act('host:finish_night', { casualties, log })} />}
+      {panel === 'night' && night && <NightWizardModal state={state} night={scratch.night || {}} onChange={(n) => patch({ night: n })} onClose={close} onRole={onRole} onFinish={(result) => act('host:finish_night', result)} />}
       {panel === 'sheriff' && state.stage === 'sheriff' && <SheriffElectionModal ballot={state.ballot} act={act} alive={alive} value={scratch.sheriff} onChange={(v) => patch({ sheriff: v })} onClose={close} onSave={saveVote} onWheel={(l) => openWheel('sheriff', l)} onFinish={(s) => act('host:finish_election', { sheriffSeat: s })} />}
       {panel === 'vote' && <DayVoteModal ballot={state.ballot} act={act} alive={alive} sheriffSeat={state.sheriffSeat} isDualRole={state.isDualRole} value={scratch.day} onChange={(v) => patch({ day: v })} onClose={close} onSave={saveVote} onExile={(s) => act('host:set_alive', { seat: s, alive: false, reason: 'exile' })} onWheel={(l) => openWheel('tied', l)} />}
       {panel === 'explode' && <WolfExplodeModal alive={alive} roleOf={(s) => dualCards(s).find((r) => campOf(r, state.roleCamps) === 'wolf') || roleOf(s)} isWolf={holdsWolf} onClose={close} onExplode={(s, force) => act('host:wolf_explode', { seat: s, force })} />}

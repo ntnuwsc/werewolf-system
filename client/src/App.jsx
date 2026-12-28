@@ -56,8 +56,9 @@ export default function App() {
   const [offlineLong, setOfflineLong] = useState(false);
   const [session, setSession] = useState(boot.session);
   const [rawState, setRawState] = useState(null);
-  const [screen, setScreen] = useState(boot.invite && !boot.session ? 'player_login' : 'home');
+  const [screen, setScreen] = useState(boot.session ? 'home' : boot.invite ? 'player_login' : boot.board ? 'host_setup' : 'home');
   const [invite, setInvite] = useState(boot.invite);
+  const [wantBoard, setWantBoard] = useState(boot.board); // 從手冊帶過來的版型
   const [configuring, setConfiguring] = useState(false);
   const [missing, setMissing] = useState(false); // 有房間紀錄，但伺服器找不到房間
   const [busy, setBusy] = useState(false);
@@ -239,12 +240,12 @@ export default function App() {
     );
   } else if (state && isHost) {
     if (inGame) body = <HostGame state={state} creds={creds} act={act} open={openDialog} onRole={showRole} onQr={() => setDialog('qr')} />;
-    else if (configuring) body = <BoardConfigView state={state} onBack={() => setConfiguring(false)} onRole={showRole} onDeal={async (cfg) => { if (await act('host:generate_draft', cfg)) setConfiguring(false); }} />;
+    else if (configuring) body = <BoardConfigView state={state} wantBoard={wantBoard} onBack={() => setConfiguring(false)} onRole={showRole} onDeal={async (cfg) => { if (await act('host:generate_draft', cfg)) { setConfiguring(false); setWantBoard(null); } }} />;
     else if (state.status === 'draft') body = <HostDraft state={state} act={act} onConfig={() => setConfiguring(true)} />;
     else body = <HostLobby state={state} act={act} onConfig={() => setConfiguring(true)} onQr={() => setDialog('qr')} />;
   } else if (state) {
     body = inGame ? <PlayerGame state={state} act={act} open={openDialog} /> : <PlayerLobby state={state} act={act} />;
-  } else if (screen === 'host_setup') body = <HostSetup busy={busy} onCreate={create} onBack={() => setScreen('home')} />;
+  } else if (screen === 'host_setup') body = <HostSetup busy={busy} board={wantBoard} onCreate={create} onBack={() => { setWantBoard(null); setScreen('home'); }} />;
   else if (screen === 'takeover') body = <HostTakeover busy={busy} onSubmit={takeover} onBack={() => setScreen('home')} />;
   else if (screen === 'player_login') body = <PlayerLogin key={invite?.roomCode || 'x'} invite={invite} busy={busy} onJoin={join} onBack={() => setScreen('home')} onScan={() => setDialog('scan')} />;
   else {
@@ -275,7 +276,7 @@ export default function App() {
       {state && dialog === 'board' && inGame && <BoardInfoModal state={state} onClose={() => setDialog(null)} onRole={showRole} />}
       {dialog === 'guide' && <RoleGuideModal key={guideRole || 'g'} boardRoles={inGame ? state.boardConfig : []} custom={state?.roleCamps} initialRole={guideRole} onClose={() => setDialog(null)} />}
       {state && dialog === 'history' && <VoteHistoryModal history={state.voteHistory} onClose={() => setDialog(null)} onDelete={isHost ? (id) => act('host:delete_vote', { id }) : null} />}
-      {state?.gameResult && dialog === 'result' && <GameOverModal state={state} onClose={() => setDialog(null)} onReset={isHost ? () => { setDialog(null); act('host:reset_to_lobby'); } : null} />}
+      {state?.gameResult && dialog === 'result' && <GameOverModal state={state} onClose={() => setDialog(null)} onReset={isHost ? () => { setDialog(null); act('host:reset_to_lobby'); } : null} onRetry={() => act('host:retry_record')} />}
       {state && isHost && dialog === 'qr' && <QrModal state={state} onClose={() => setDialog(null)} />}
       <QrScannerModal isOpen={dialog === 'scan'} onClose={() => setDialog(null)} onScanSuccess={scanned} />
       {toast && <div className="toast" role="alert">{toast}</div>}

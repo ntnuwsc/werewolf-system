@@ -121,7 +121,7 @@ a { color: var(--accent-text); }
 .chip { display: inline-flex; align-items: center; gap: .3rem; padding: .28rem .6rem; border-radius: 8px; border: 1px solid var(--border-color); background: var(--bg-primary); font-size: .85rem; font-weight: 700; white-space: nowrap; }
 button.chip { min-height: 34px; }
 .chip.on { background: var(--accent); border-color: var(--accent); color: #fff !important; }
-.scroll-x { display: flex; gap: .4rem; overflow-x: auto; padding-bottom: .4rem; }
+.scroll-x { flex: none; display: flex; gap: .4rem; overflow-x: auto; padding-bottom: .4rem; }
 .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--ok); flex: none; }
 .dot.off { background: transparent; border: 2px solid var(--danger); }
 

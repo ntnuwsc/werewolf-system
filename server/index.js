@@ -184,6 +184,7 @@ function gunCheck(room, seat, role, cause) {
   const king = ['狼王', '覺醒狼王'].includes(role);
   if (role === '白狼王') return cause === 'explode' ? { can: true, why: '自爆時可以帶走一名玩家' } : null;
   if (role !== '獵人' && !king) return null;
+  if (cause === 'dream' && role === '獵人') return { can: false, why: '被夢遊出局，不能開槍' };
   if (cause === 'poison') return { can: false, why: '被毒出局，不能開槍' };
   if (cause === 'explode') return null; // 自爆不能開槍，不用另外提醒
   if (king && countCamps(room).wolves === 0) return { can: false, why: '是場上最後一名狼人，不能開槍' };
@@ -286,7 +287,9 @@ function hostView(room) {
     pendingCasualties: room.pendingCasualties,
     suggestion: room.suggestion,
     scratch: room.scratch,
-    scratchSeq: room.scratchSeq
+    scratchSeq: room.scratchSeq,
+    recordOn: Boolean(RECORD_URL),
+    recordStatus: room.recordStatus
   };
 }
 
@@ -311,6 +314,71 @@ const note = (room, content) => room.log.push({ at: Date.now(), day: room.dayNum
 const outText = (seat, result) => `${seat} 號${result === 'life' ? '第一身分' : ''}出局`;
 const effect = (room, type, data = {}) => io.to(room.roomCode).emit('effect', { type, ...data });
 
+/* ---------- 社團試算表：對局紀錄與名冊 ----------
+   網址放在環境變數 RECORD_URL，沒有設定就整個停用。對應的試算表程式在 sheet/Code.gs */
+const RECORD_URL = /^https?:\/\//.test(process.env.RECORD_URL || '') ? process.env.RECORD_URL : null;
+const RETRY_MS = process.env.RECORD_RETRY_MS ? [Number(process.env.RECORD_RETRY_MS)] : [4000, 20000];
+const wait = (ms) => new Promise((r) => { setTimeout(r, ms); });
+async function callSheet(payload) {
+  const res = await fetch(RECORD_URL, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload), signal: AbortSignal.timeout(25000) });
+  const json = await res.json();
+  if (!json.ok) throw new Error(json.error || '試算表沒有接受');
+  return json;
+}
+// 同一局的「存檔」和「作廢」要照順序送，避免復原後又被舊的蓋回去
+const sheetQueue = new Map();
+function queueSheet(id, job) {
+  const next = (sheetQueue.get(id) || Promise.resolve()).then(job, job);
+  sheetQueue.set(id, next);
+  next.finally(() => { if (sheetQueue.get(id) === next) sheetQueue.delete(id); }).catch(() => {});
+  return next;
+}
+async function sendWithRetry(payload) {
+  for (let i = 0; ; i++) {
+    try { return await callSheet(payload); } catch (e) {
+      console.warn('[試算表]', payload.type, e.message);
+      if (i >= RETRY_MS.length) throw e;
+      await wait(RETRY_MS[i]);
+    }
+  }
+}
+function buildRecord(room, camps) {
+  const g = room.gameResult;
+  const wins = { good: ['god', 'villager'], wolves: ['wolf'], third: ['third'] }[g.winner];
+  return {
+    type: 'game', id: room.gameId, at: new Date().toISOString(), board: room.boardName || '自訂配置', seats: room.totalSeats,
+    dual: room.isDualRole, winRule: room.winRule, days: room.dayNumber, winner: g.winner, reason: g.reason,
+    players: seatList(room).filter((s) => room.seats[s]).map((s) => {
+      const camp = CAMPS.includes(camps?.[s]) ? camps[s] : null;
+      // 雙身分，或還沒確定倒向哪一邊的變動陣營，不算輸贏
+      return { seat: s, name: room.seats[s].nickname, role: g.allRoles[s], camp, alive: isAlive(room, s), win: camp && camp !== 'variable' ? wins.includes(camp) : null };
+    })
+  };
+}
+function saveRecord(room) {
+  const payload = room.record;
+  room.recordStatus = 'saving';
+  const done = (status) => { if (room.record === payload) { room.recordStatus = status; push(room); } };
+  queueSheet(payload.id, () => sendWithRetry(payload)).then(() => done('saved'), () => done('failed'));
+}
+function voidRecord(room) {
+  const { id } = room.record;
+  room.record = null;
+  room.recordStatus = null;
+  queueSheet(id, () => sendWithRetry({ type: 'void', id })).catch(() => {});
+}
+let roster = { at: 0, names: [], loading: null };
+async function rosterNames() {
+  if (!RECORD_URL) return [];
+  if (Date.now() - roster.at > 10 * 60 * 1000 && !roster.loading) {
+    roster.loading = callSheet({ type: 'roster' })
+      .then((r) => { roster.names = (Array.isArray(r.names) ? r.names : []).map((n) => text(n, 16)).filter(Boolean); }, (e) => console.warn('[試算表] 名冊', e.message))
+      .finally(() => { roster.at = Date.now(); roster.loading = null; });
+  }
+  if (!roster.at) await roster.loading;
+  return roster.names;
+}
+
 /* ---------- 備份與還原（伺服器重新啟動時，由法官的手機把房間送回來） ---------- */
 function makeBackup(room) {
   const { hostSocketId, scratch, players, undo, ...rest } = room;
@@ -326,7 +394,7 @@ function restoreRoom(backup) {
     || !['lobby', 'draft', 'in-game'].includes(b.status) || typeof b.players !== 'object' || typeof b.seats !== 'object') {
     throw new UserError('房間備份已損壞，請重新開房', 'not_found');
   }
-  const room = { ...blankRoom(b.roomCode, total), ...b, hostSocketId: null, scratch: b.scratch || {}, lastActive: Date.now() };
+  const room = { ...blankRoom(b.roomCode, total), ...b, recordStatus: b.recordStatus === 'saving' ? 'failed' : b.recordStatus || null, hostSocketId: null, scratch: b.scratch || {}, lastActive: Date.now() };
   Object.values(room.players).forEach((p) => { p.socketId = null; });
   rooms[room.roomCode] = room;
   console.log(`[還原房間] #${room.roomCode}`);
@@ -351,7 +419,10 @@ function blankGame() {
     voteHistory: [],
     ballot: null, // 進行中的手機投票
     log: [], // 法官的對局紀錄，賽後可以匯出
-    used: { antidote: false, poison: false, lastGuarded: null },
+    used: { antidote: false, poison: false, lastGuarded: null, lastDreamed: null, swapped: {} },
+    gameId: null,
+    record: null, // 存到試算表的內容與狀態
+    recordStatus: null, // saving | saved | failed
     pendingCasualties: null,
     nightInfo: null, // 昨晚的狼刀與毒藥，用來判斷能不能開槍
     guns: [], // 等法官處理的開槍
@@ -428,10 +499,10 @@ function bringBack(room, seat) {
 }
 
 function applyDawn(room, casualties) {
-  const { kill, poison } = room.nightInfo || {};
+  const causes = room.nightInfo?.causes || {};
   const results = casualties.map((seat) => ({ seat, role: room.draftRoles[seat], result: knockOut(room, seat) })).filter((r) => r.result);
   // 全部出局後再判斷，才知道狼王是不是最後一狼
-  results.forEach((r) => flagGun(room, r.seat, r.role, r.seat === poison ? 'poison' : r.seat === kill ? 'wolf' : 'other'));
+  results.forEach((r) => flagGun(room, r.seat, r.role, causes[r.seat] || 'other'));
   room.nightInfo = null;
   room.pendingCasualties = null;
   room.stage = null;
@@ -620,6 +691,7 @@ io.on('connection', (socket) => {
     if (room.status !== 'draft') throw new UserError('請先產生發牌草稿');
     Object.assign(room, blankGame());
     room.status = 'in-game';
+    room.gameId = `G${crypto.randomBytes(8).toString('hex')}`; // 固定字母開頭，試算表才不會當成公式
     room.draftRoles = {};
     seatList(room).forEach((s) => {
       room.playerStatus[s] = { isAlive: true };
@@ -723,6 +795,7 @@ io.on('connection', (socket) => {
   onHost('host:undo', (room) => {
     const last = room.undo.pop();
     if (!last) throw new UserError('沒有可以復原的操作');
+    if (room.record && !last.data.gameResult) voidRecord(room);
     Object.assign(room, last.data);
     room.ballot = null;
     room.scratchSeq += 1;
@@ -761,7 +834,16 @@ io.on('connection', (socket) => {
     if (night.saved) room.used.antidote = true;
     if (night.poison) room.used.poison = true;
     room.used.lastGuarded = night.guard ? Number(night.guard) : null;
-    room.nightInfo = { kill: Number(night.kill) || null, poison: Number(night.poison) || null };
+    room.used.lastDreamed = d.dreamed ? requireSeat(room, d.dreamed) : null;
+    ['魔術師', '狼術師'].forEach((r) => {
+      const pair = night.swaps?.[r];
+      if (Array.isArray(pair) && pair.length === 2) room.used.swapped = { ...room.used.swapped, [r]: [...(room.used.swapped?.[r] || []), ...pair.map((s) => requireSeat(room, s))] };
+    });
+    // 出局原因用來判斷能不能開槍；舊版網頁沒有傳，就從狼刀和毒藥推算
+    const causes = {};
+    if (d.causes && typeof d.causes === 'object') Object.entries(d.causes).forEach(([s, c]) => { if (['wolf', 'poison', 'dream'].includes(c)) causes[requireSeat(room, s)] = c; });
+    else { if (night.kill) causes[night.kill] = 'wolf'; if (night.poison) causes[night.poison] = 'poison'; }
+    room.nightInfo = { causes };
     if (room.enableSheriff && !room.sheriffElectionDone && !room.isSimpleMode) {
       room.pendingCasualties = casualties;
       room.stage = 'sheriff';
@@ -893,7 +975,15 @@ io.on('connection', (socket) => {
     room.phase = 'day';
     stopTimer(room);
     effect(room, 'ended', { winner: d.winner });
+    if (RECORD_URL && d.record !== false) {
+      room.record = buildRecord(room, d.camps);
+      saveRecord(room);
+    }
   }, { undo: '公布結果' });
+  onHost('host:retry_record', (room) => {
+    if (!RECORD_URL || !room.record) throw new UserError('沒有可以存的紀錄');
+    if (room.recordStatus === 'failed') saveRecord(room);
+  });
   onHost('host:dismiss_suggestion', (room) => {
     room.dismissedKey = room.suggestion?.key || null;
     room.suggestion = null;
@@ -909,6 +999,14 @@ io.on('connection', (socket) => {
   });
 
   /* ===== 玩家 ===== */
+  // 名冊只回傳符合輸入文字的前 6 個，不會整份給出去
+  socket.on('player:suggest', async (data, ack) => {
+    if (typeof ack !== 'function') return;
+    const q = text(data?.q, 16);
+    if (!q || !rooms[text(data?.roomCode, 6)]) { ack({ ok: true, names: [] }); return; }
+    const names = await rosterNames().catch(() => []);
+    ack({ ok: true, names: names.filter((n) => n.includes(q)).slice(0, 6) });
+  });
   on('player:join_room', (d) => {
     if ((socket.data.badTries || 0) >= 10) throw new UserError('嘗試次數過多，請重新整理後再試');
     const room = rooms[text(d.roomCode, 6)];

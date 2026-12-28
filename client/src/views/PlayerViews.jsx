@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { ArrowLeft, BookOpen, Camera, Crown, Ghost, History, ListChecks, MoonStar, Shuffle, Skull, Trophy } from 'lucide-react';
 import { CAMP, campOf } from '../lib/handbook';
+import { send } from '../lib/connection';
 import { useCountdown } from '../lib/useCountdown';
 import { vibrate } from '../lib/sound';
 import { VoteRecord } from '../components/VoteHistoryModal';
@@ -10,11 +11,21 @@ export function PlayerLogin({ invite, busy, onJoin, onBack, onScan }) {
   const [name, setName] = useState('');
   const [pwd, setPwd] = useState(invite?.password || '');
   const digits = (v) => v.replace(/\D/g, '');
+  // 有社員名冊時，打一個字就列出符合的名字，讓每次的名字一致
+  const [names, setNames] = useState([]);
+  const q = name.trim();
+  useEffect(() => {
+    if (!q || code.length !== 6) return undefined;
+    const t = setTimeout(async () => { const r = await send('player:suggest', { roomCode: code, q }); if (r.ok) setNames(r.names || []); }, 250);
+    return () => clearTimeout(t);
+  }, [q, code]);
+  const hints = q ? names.filter((n) => n !== q && n.includes(q)) : [];
   return (
     <form className="page narrow center" onSubmit={(e) => { e.preventDefault(); onJoin({ roomCode: code, nickname: name.trim(), password: pwd }); }}>
       <h2 className="center-text">加入對局</h2>
       <input className="field code" inputMode="numeric" maxLength={6} placeholder="6 碼房號" aria-label="房號" value={code} onChange={(e) => setCode(digits(e.target.value))} />
       <input className="field" maxLength={16} placeholder="你的暱稱" aria-label="暱稱" autoFocus={Boolean(invite)} value={name} onChange={(e) => setName(e.target.value)} />
+      {hints.length > 0 && <div className="row wrap small" style={{ gap: '.4rem' }}><span className="muted">社員名冊：</span>{hints.map((n) => <button key={n} type="button" className="chip" onClick={() => setName(n)}>{n}</button>)}</div>}
       <input className="field code" inputMode="numeric" maxLength={4} placeholder="密碼（沒有就不用填）" aria-label="密碼" style={{ letterSpacing: pwd ? 3 : 0, fontSize: '1rem' }} value={pwd} onChange={(e) => setPwd(digits(e.target.value))} />
       <button type="submit" className="btn primary big" disabled={busy || code.length !== 6 || !name.trim()}>{busy ? '加入中…' : '進入房間'}</button>
       <button type="button" className="btn" onClick={onScan}><Camera size={18} />掃描 QR 碼</button>

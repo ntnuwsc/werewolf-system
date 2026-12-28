@@ -38,14 +38,20 @@ export const boot = (() => {
   const params = new URLSearchParams(window.location.search);
   const room = (params.get('room') || '').replace(/\D/g, '').slice(0, 6);
   const pwd = (params.get('pwd') || '').replace(/\D/g, '').slice(0, 4);
+  const board = (params.get('board') || '').trim().slice(0, 30) || null; // 手冊的「用這個版型開局」
   let session = loadSession();
-  if (room.length !== 6) return { session, invite: null };
+  if (room.length !== 6 && !board) return { session, invite: null, board: null };
   try { window.history.replaceState(null, '', window.location.pathname); } catch { /* 不影響使用 */ }
+  if (room.length !== 6) {
+    if (session?.role === 'host' && !window.confirm(`你正在主持房間 #${session.roomCode}。要離開並用「${board}」開新房間嗎？`)) return { session, invite: null, board: null };
+    clearSession();
+    return { session: null, invite: null, board };
+  }
   if (session && session.roomCode !== room) {
     const keep = session.role === 'host' && !window.confirm(`你正在主持房間 #${session.roomCode}。要離開並加入 #${room} 嗎？`);
-    if (keep) return { session, invite: null };
+    if (keep) return { session, invite: null, board: null };
     clearSession();
     session = null;
   }
-  return { session, invite: { roomCode: room, password: pwd } };
+  return { session, invite: { roomCode: room, password: pwd }, board: null };
 })();

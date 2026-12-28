@@ -44,7 +44,7 @@ const fromRaw = (raw) => {
   return list;
 };
 
-export default function BoardConfigView({ state, onBack, onDeal, onRole }) {
+export default function BoardConfigView({ state, wantBoard, onBack, onDeal, onRole }) {
   const book = useHandbook();
   const need = state.totalSeats * (state.isDualRole ? 2 : 1);
   const presets = (state.isDualRole ? DUAL_BOARDS : SMALL_BOARDS)[state.totalSeats] || [];
@@ -59,6 +59,8 @@ export default function BoardConfigView({ state, onBack, onDeal, onRole }) {
   const [saveName, setSaveName] = useState('');
   const [customCamps, setCustomCamps] = useState(() => state.roleCamps || {});
   const [pick, setPick] = useState(() => {
+    const want = wantBoard && boards.find((b) => b.name === wantBoard);
+    if (want) return { name: want.name, ...boardToDeal(want) };
     if (state.rawConfig) return { name: state.boardName, configs: fromRaw(state.rawConfig), isPool: Boolean(state.rawConfig.poolConfig?.isPoolMode), note: '' };
     if (presets.length) return { name: presets[0].name, configs: toConfigs(presets[0].roles), isPool: false, note: '' };
     const std = boards.find((b) => b.name === '狼王守衛') || boards[0];
