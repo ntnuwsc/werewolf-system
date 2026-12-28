@@ -111,6 +111,7 @@ function updateSuggestion(room) {
   if (room.dismissedKey === key) return;
   const notes = [];
   if (goodWins && wolfReason) notes.push('雙方同時達成條件，請依「狼刀在先」等規則判斷。');
+  if (room.guns.some((g) => g.can !== false)) notes.push('還有開槍沒處理，請先處理再判斷。');
   if (now.others > 0) notes.push('場上還有第三方或變動陣營，請依版型的獲勝條件判斷。');
   room.suggestion = {
     key,
@@ -165,6 +166,43 @@ function deal(room, config) {
   room.status = 'draft';
 }
 
+/* ---------- 發言計時 ---------- */
+// 只傳剩餘毫秒，各手機自己倒數；手機時鐘不準也不影響
+const timerLeft = (room) => (room.timer.endAt ? Math.max(0, room.timer.endAt - Date.now()) : room.timer.left * 1000);
+const timerView = (room) => ({ length: room.timer.length, msLeft: timerLeft(room), running: Boolean(room.timer.endAt) && timerLeft(room) > 0 });
+const startTimer = (room, seconds) => { room.timer.endAt = Date.now() + seconds * 1000; };
+const stopTimer = (room) => { room.timer.left = room.timer.length; room.timer.endAt = null; };
+
+/* ---------- 復原 ---------- */
+const UNDO_FIELDS = ['phase', 'stage', 'dayNumber', 'sheriffSeat', 'sheriffElectionDone', 'playerStatus', 'playerDualRoles', 'draftRoles', 'seatCamps',
+  'voteHistory', 'log', 'used', 'pendingCasualties', 'nightInfo', 'guns', 'dismissedKey', 'gameResult', 'scratch'];
+const snapshot = (room) => structuredClone(Object.fromEntries(UNDO_FIELDS.map((k) => [k, room[k]])));
+
+/* ---------- 開槍 ---------- */
+// 依社團手冊：獵人、狼王只有被狼刀或放逐出局才能開槍；白狼王在自爆時發動
+function gunCheck(room, seat, role, cause) {
+  const king = ['狼王', '覺醒狼王'].includes(role);
+  if (role === '白狼王') return cause === 'explode' ? { can: true, why: '自爆時可以帶走一名玩家' } : null;
+  if (role !== '獵人' && !king) return null;
+  if (cause === 'poison') return { can: false, why: '被毒出局，不能開槍' };
+  if (cause === 'explode') return null; // 自爆不能開槍，不用另外提醒
+  if (king && countCamps(room).wolves === 0) return { can: false, why: '是場上最後一名狼人，不能開槍' };
+  if (cause === 'wolf') return { can: true, why: '被狼人擊殺出局，可以開槍' };
+  if (cause === 'exile') return { can: true, why: '被放逐出局，可以開槍' };
+  return { can: null, why: '不是狼刀或放逐造成的出局，請依角色互動判定決定' };
+}
+function flagGun(room, seat, role, cause) {
+  const check = gunCheck(room, seat, role, cause);
+  if (check) room.guns.push({ seat, role, shots: role === '覺醒狼王' ? 2 : 1, ...check });
+}
+// 出局並檢查能不能開槍
+function knock(room, seat, cause) {
+  const role = room.draftRoles[seat];
+  const result = knockOut(room, seat);
+  if (result) flagGun(room, seat, role, cause);
+  return result;
+}
+
 /* ---------- 傳給每個人的畫面資料 ---------- */
 // 玩家只會收到公開資訊；身分、金鑰、密碼都不會出現在這裡
 function publicView(room) {
@@ -199,7 +237,8 @@ function publicView(room) {
     boardConfig: started ? room.boardConfig : [],
     poolConfig: started ? room.poolConfig : null,
     roleCamps: started ? room.roleCamps : {},
-    gameResult: room.gameResult
+    gameResult: room.gameResult,
+    timer: timerView(room)
   };
 }
 
@@ -242,6 +281,8 @@ function hostView(room) {
     seatCamps: room.seatCamps,
     counts: room.status === 'in-game' ? countCamps(room) : null,
     used: room.used,
+    guns: room.guns,
+    undoLabel: room.undo.at(-1)?.label || null,
     pendingCasualties: room.pendingCasualties,
     suggestion: room.suggestion,
     scratch: room.scratch,
@@ -272,7 +313,7 @@ const effect = (room, type, data = {}) => io.to(room.roomCode).emit('effect', { 
 
 /* ---------- 備份與還原（伺服器重新啟動時，由法官的手機把房間送回來） ---------- */
 function makeBackup(room) {
-  const { hostSocketId, scratch, players, ...rest } = room;
+  const { hostSocketId, scratch, players, undo, ...rest } = room;
   const cleanPlayers = {};
   Object.entries(players).forEach(([k, p]) => { cleanPlayers[k] = { ...p, socketId: null }; });
   return { ...rest, players: cleanPlayers };
@@ -312,6 +353,9 @@ function blankGame() {
     log: [], // 法官的對局紀錄，賽後可以匯出
     used: { antidote: false, poison: false, lastGuarded: null },
     pendingCasualties: null,
+    nightInfo: null, // 昨晚的狼刀與毒藥，用來判斷能不能開槍
+    guns: [], // 等法官處理的開槍
+    undo: [], // 復原用的局面，只留在伺服器
     suggestion: null,
     dismissedKey: null,
     gameResult: null,
@@ -349,6 +393,7 @@ function blankRoom(roomCode, totalSeats) {
     undrawnRoles: [],
     draftRoles: {},
     scratchSeq: 0,
+    timer: { length: 90, left: 90, endAt: null },
     lastActive: Date.now(),
     ...blankGame()
   };
@@ -379,10 +424,15 @@ function bringBack(room, seat) {
     room.draftRoles[seat] = dual.roles[dual.activeIndex];
   }
   room.playerStatus[seat] = { isAlive: true };
+  room.guns = room.guns.filter((g) => g.seat !== seat);
 }
 
 function applyDawn(room, casualties) {
-  const results = casualties.map((seat) => ({ seat, result: knockOut(room, seat) })).filter((r) => r.result);
+  const { kill, poison } = room.nightInfo || {};
+  const results = casualties.map((seat) => ({ seat, role: room.draftRoles[seat], result: knockOut(room, seat) })).filter((r) => r.result);
+  // 全部出局後再判斷，才知道狼王是不是最後一狼
+  results.forEach((r) => flagGun(room, r.seat, r.role, r.seat === poison ? 'poison' : r.seat === kill ? 'wolf' : 'other'));
+  room.nightInfo = null;
   room.pendingCasualties = null;
   room.stage = null;
   room.phase = 'day';
@@ -418,12 +468,18 @@ io.on('connection', (socket) => {
     socket.join(room.roomCode);
   };
   // 法官操作：一律檢查法官金鑰，完成後把最新狀態送給所有人
-  const onHost = (event, handler, { silent = false } = {}) => on(event, (data) => {
+  // undo：操作前先存一份局面，成功後才放進復原清單；處理函式回傳 false 代表沒有變動
+  const onHost = (event, handler, { silent = false, undo = null } = {}) => on(event, (data) => {
     const room = rooms[data.roomCode];
     if (!room) throw new UserError('找不到房間，伺服器可能剛重新啟動', 'not_found');
     if (!sameToken(data.hostToken, room.hostToken)) throw new UserError('法官驗證失敗，無法操作', 'denied');
     attachHost(room);
+    const before = undo && room.status === 'in-game' ? snapshot(room) : null;
     const result = handler(room, data);
+    if (before && result !== false) {
+      room.undo.push({ label: typeof undo === 'function' ? undo(data) : undo, data: before });
+      if (room.undo.length > 15) room.undo.shift();
+    }
     if (!silent && rooms[room.roomCode]) push(room);
     return result;
   });
@@ -455,6 +511,7 @@ io.on('connection', (socket) => {
       isSimpleMode: d.isSimpleMode !== false,
       isDualRole: Boolean(d.isDualRole)
     });
+    if (d.timerLength >= 5 && d.timerLength <= 600) { room.timer.length = Math.round(d.timerLength); stopTimer(room); }
     rooms[room.roomCode] = room;
     attachHost(room);
     push(room);
@@ -587,12 +644,14 @@ io.on('connection', (socket) => {
     requireInGame(room);
     const seat = requireSeat(room, d.seat);
     if (d.alive) { bringBack(room, seat); note(room, `${seat} 號${room.playerDualRoles[seat] ? '還一條命' : '恢復存活'}`); } else {
-      const result = knockOut(room, seat);
-      if (result) note(room, `${d.reason === 'exile' ? '放逐：' : ''}${outText(seat, result)}`);
+      const result = knock(room, seat, d.reason === 'exile' ? 'exile' : 'other');
+      if (!result) return false;
+      note(room, `${d.reason === 'exile' ? '放逐：' : ''}${outText(seat, result)}`);
       if (result === 'life') effect(room, 'life', { seat });
     }
     updateSuggestion(room);
-  });
+    return true;
+  }, { undo: (d) => (d.alive ? `${d.seat} 號恢復存活` : d.reason === 'exile' ? `放逐 ${d.seat} 號` : `${d.seat} 號出局`) });
 
   onHost('host:set_camp', (room, d) => {
     requireInGame(room);
@@ -600,7 +659,7 @@ io.on('connection', (socket) => {
     if (CAMPS.includes(d.camp)) room.seatCamps[seat] = d.camp;
     else delete room.seatCamps[seat];
     updateSuggestion(room);
-  });
+  }, { undo: (d) => `調整 ${d.seat} 號陣營` });
 
   onHost('host:wolf_explode', (room, d) => {
     requireInGame(room);
@@ -611,12 +670,13 @@ io.on('connection', (socket) => {
       throw new UserError(`${seat} 號（${room.draftRoles[seat]}）不是狼人，不能自爆`);
     }
     const role = room.draftRoles[seat];
-    const result = knockOut(room, seat);
+    const result = knock(room, seat, 'explode');
     room.ballot = null;
+    stopTimer(room);
     note(room, `${seat} 號（${role}）自爆`);
     effect(room, 'explode', { seat, result }); // 不公布實際角色，避免洩漏是哪一種狼
     updateSuggestion(room);
-  });
+  }, { undo: (d) => `${d.seat} 號自爆` });
 
   onHost('host:knight_duel', (room, d) => {
     requireInGame(room);
@@ -626,27 +686,68 @@ io.on('connection', (socket) => {
     if (!isAlive(room, knight) || !isAlive(room, target)) throw new UserError('決鬥雙方都必須存活');
     const hit = seatCamp(room, target, room.draftRoles[target]) === 'wolf';
     const loser = hit ? target : knight;
-    const result = knockOut(room, loser);
+    const result = knock(room, loser, 'other');
     room.ballot = null;
     note(room, `騎士 ${knight} 號決鬥 ${target} 號，${outText(loser, result)}`);
     effect(room, 'duel', { knight, target, hit, loser, result });
     updateSuggestion(room);
+  }, { undo: '騎士決鬥' });
+
+  // 開槍：targets 空的代表不開槍
+  onHost('host:shoot', (room, d) => {
+    requireInGame(room);
+    const seat = requireSeat(room, d.seat);
+    const gun = room.guns.find((g) => g.seat === seat);
+    if (!gun) throw new UserError(`${seat} 號目前沒有要處理的開槍`);
+    const targets = [...new Set((Array.isArray(d.targets) ? d.targets : []).map((s) => requireSeat(room, s)))];
+    if (targets.length > gun.shots) throw new UserError(`最多帶走 ${gun.shots} 名玩家`);
+    if (targets.includes(seat) || targets.some((s) => !isAlive(room, s))) throw new UserError('只能帶走其他存活的玩家');
+    room.guns = room.guns.filter((g) => g !== gun);
+    if (targets.length) {
+      const results = targets.map((s) => ({ seat: s, result: knock(room, s, 'other') }));
+      note(room, `${seat} 號（${gun.role}）發動技能，${results.map((r) => outText(r.seat, r.result)).join('、')}`);
+      effect(room, 'shoot', { seat, results });
+    } else note(room, `${seat} 號（${gun.role}）沒有開槍`);
+    updateSuggestion(room);
+  }, { undo: (d) => (d.targets?.length ? `${d.seat} 號開槍` : `${d.seat} 號不開槍`) });
+  // 親傳、贈與獵槍等情況：由法官讓已出局的玩家開槍
+  onHost('host:give_gun', (room, d) => {
+    requireInGame(room);
+    const seat = requireSeat(room, d.seat);
+    if (room.guns.some((g) => g.seat === seat)) return false;
+    room.guns.push({ seat, role: room.draftRoles[seat], shots: 1, can: true, why: '由法官開啟' });
+    updateSuggestion(room);
+    return true;
+  }, { undo: (d) => `讓 ${d.seat} 號開槍` });
+
+  onHost('host:undo', (room) => {
+    const last = room.undo.pop();
+    if (!last) throw new UserError('沒有可以復原的操作');
+    Object.assign(room, last.data);
+    room.ballot = null;
+    room.scratchSeq += 1;
+    updateSuggestion(room);
+    effect(room, 'undo');
   });
 
   /* ===== 法官：日夜 ===== */
   onHost('host:start_night', (room) => {
     requireInGame(room);
-    if (room.phase === 'night') return;
+    if (room.phase === 'night') return false;
     if (room.stage === 'sheriff') throw new UserError('昨晚的死訊還沒公布，請先結束警長競選');
     lockAllOrders(room);
     room.ballot = null;
+    room.guns = [];
+    stopTimer(room);
     room.phase = 'night';
     room.dayNumber += 1;
     room.scratch = {};
     effect(room, 'night');
-  });
+    return true;
+  }, { undo: '進入黑夜' });
   onHost('host:cancel_night', (room) => {
     if (room.phase !== 'night') return;
+    if (room.undo.at(-1)?.label === '進入黑夜') room.undo.pop();
     room.phase = 'day';
     room.dayNumber = Math.max(0, room.dayNumber - 1);
     room.scratch = {};
@@ -660,6 +761,7 @@ io.on('connection', (socket) => {
     if (night.saved) room.used.antidote = true;
     if (night.poison) room.used.poison = true;
     room.used.lastGuarded = night.guard ? Number(night.guard) : null;
+    room.nightInfo = { kill: Number(night.kill) || null, poison: Number(night.poison) || null };
     if (room.enableSheriff && !room.sheriffElectionDone && !room.isSimpleMode) {
       room.pendingCasualties = casualties;
       room.stage = 'sheriff';
@@ -667,7 +769,7 @@ io.on('connection', (socket) => {
       room.scratch = {};
       effect(room, 'election');
     } else applyDawn(room, casualties);
-  });
+  }, { undo: '結束夜晚' });
   onHost('host:finish_election', (room, d) => {
     if (room.stage !== 'sheriff') throw new UserError('目前不在警長競選');
     room.sheriffSeat = d.sheriffSeat ? requireSeat(room, d.sheriffSeat) : null;
@@ -675,14 +777,14 @@ io.on('connection', (socket) => {
     room.ballot = null;
     note(room, room.sheriffSeat ? `${room.sheriffSeat} 號當選警長` : '沒有警長');
     applyDawn(room, room.pendingCasualties || []);
-  });
+  }, { undo: '結束警長競選' });
   onHost('host:update_sheriff', (room, d) => {
     requireInGame(room);
     room.sheriffSeat = d.seat ? requireSeat(room, d.seat) : null;
     if (!room.stage) room.sheriffElectionDone = true;
     note(room, room.sheriffSeat ? `警徽移交給 ${room.sheriffSeat} 號` : '撕毀警徽');
     effect(room, 'sheriff');
-  });
+  }, { undo: '更改警長' });
 
   /* ===== 法官：投票、發言 ===== */
   onHost('host:save_vote', (room, d) => {
@@ -705,8 +807,8 @@ io.on('connection', (socket) => {
       records: list,
       abstains: (Array.isArray(r.abstains) ? r.abstains : []).slice(0, 20).map((s) => requireSeat(room, s))
     });
-  });
-  onHost('host:delete_vote', (room, d) => { room.voteHistory = room.voteHistory.filter((v) => v.id !== d.id); });
+  }, { undo: '投票存檔' });
+  onHost('host:delete_vote', (room, d) => { room.voteHistory = room.voteHistory.filter((v) => v.id !== d.id); }, { undo: '刪除投票紀錄' });
 
   // 手機投票：玩家各自送出，法官開票後直接帶進原本的計票盤
   onHost('host:open_ballot', (room, d) => {
@@ -748,6 +850,19 @@ io.on('connection', (socket) => {
     if (d.start || !room.speechQueue.length) {
       room.speechQueue = buildQueue(room, Number(d.start) || 1, d.direction);
       room.currentSpeakerIndex = 0;
+      startTimer(room, room.timer.length);
+    }
+  });
+
+  onHost('host:timer', (room, d) => {
+    const t = room.timer;
+    if (d.action === 'start') startTimer(room, timerLeft(room) / 1000 || t.length);
+    else if (d.action === 'pause') { t.left = Math.ceil(timerLeft(room) / 1000); t.endAt = null; } else if (d.action === 'reset') stopTimer(room);
+    else if (d.action === 'set') {
+      const n = Math.round(Number(d.seconds));
+      if (!(n >= 5 && n <= 600)) throw new UserError('秒數要在 5 到 600 之間');
+      t.length = n;
+      stopTimer(room);
     }
   });
   onHost('host:move_speaker', (room, d) => {
@@ -756,6 +871,7 @@ io.on('connection', (socket) => {
     while (i >= 0 && i < room.speechQueue.length && !isAlive(room, room.speechQueue[i])) i += step;
     if (i < 0) return;
     room.currentSpeakerIndex = Math.min(i, room.speechQueue.length);
+    if (room.speechQueue[room.currentSpeakerIndex]) startTimer(room, room.timer.length); else stopTimer(room);
   });
 
   // 夜間選擇、計票等「進行到一半」的內容也存在伺服器，重新整理不會不見
@@ -775,8 +891,9 @@ io.on('connection', (socket) => {
     room.suggestion = null;
     room.stage = null;
     room.phase = 'day';
+    stopTimer(room);
     effect(room, 'ended', { winner: d.winner });
-  });
+  }, { undo: '公布結果' });
   onHost('host:dismiss_suggestion', (room) => {
     room.dismissedKey = room.suggestion?.key || null;
     room.suggestion = null;

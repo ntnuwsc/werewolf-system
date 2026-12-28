@@ -1,17 +1,19 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { BookOpen, Compass, Crown, Flame, History, ListChecks, MoonStar, Pause, Play, QrCode, RotateCcw, Sun, Swords, Timer, Trophy, Vote, Award } from 'lucide-react';
+import { BookOpen, Compass, Crown, Flame, History, ListChecks, MoonStar, Pause, Play, QrCode, RotateCcw, Sun, Swords, Timer, Trophy, Undo2, Vote, Award, Crosshair } from 'lucide-react';
 import { Modal, SeatGrid } from '../components/ui';
 import DualWheelModal from '../components/DualWheelModal';
 import DayVoteModal from '../components/DayVoteModal';
 import SheriffElectionModal from '../components/SheriffElectionModal';
 import NightWizardModal from '../components/NightWizardModal';
 import WolfExplodeModal from '../components/WolfExplodeModal';
+import GunModal from '../components/GunModal';
 import KnightDuelModal from '../components/KnightDuelModal';
 import { PinCard } from './HostViews';
 import { CAMP, CAMP_ORDER, campOf, roleInfo } from '../lib/handbook';
 import { send } from '../lib/connection';
 import { playSound } from '../lib/sound';
-import { load, save } from '../lib/storage';
+import { save } from '../lib/storage';
+import { useCountdown } from '../lib/useCountdown';
 
 // 進行到一半的內容（夜間選擇、計票）：本機先更新讓操作順手，同時存到伺服器
 function useScratch(state, creds) {
@@ -42,39 +44,24 @@ function useScratch(state, creds) {
 }
 
 const PRESETS = [30, 60, 90, 120, 150];
-function SpeechTimer({ resetKey }) {
-  const [length, setLength] = useState(() => load('f2f_timer', 90));
-  const [left, setLeft] = useState(length);
-  const [endAt, setEndAt] = useState(null);
-  const lastBeep = useRef(null);
-  const start = useCallback((sec) => { lastBeep.current = null; setLeft(sec); setEndAt(Date.now() + sec * 1000); }, []);
-  // 換下一位發言時自動重新計時
-  const firstKey = useRef(resetKey);
-  useEffect(() => { if (resetKey && resetKey !== firstKey.current) start(length); firstKey.current = resetKey; }, [resetKey, length, start]);
-  useEffect(() => {
-    if (!endAt) return undefined;
-    // 用結束時間推算，手機切到背景再回來也不會慢
-    const t = setInterval(() => {
-      const s = Math.max(0, Math.ceil((endAt - Date.now()) / 1000));
-      setLeft(s);
-      if (s !== lastBeep.current) {
-        lastBeep.current = s;
-        if (s === 30) playSound(320, 'sine', 0.2);
-        if (s <= 5 && s > 0) playSound(650, 'triangle', 0.08);
-        if (s === 0) { playSound(880, 'sawtooth', 0.45); setEndAt(null); }
-      }
-    }, 200);
-    return () => clearInterval(t);
-  }, [endAt]);
-  const choose = (sec) => { save('f2f_timer', sec); setLength(sec); setLeft(sec); setEndAt(null); };
+function SpeechTimer({ timer, act }) {
+  const { length, running } = timer;
+  const left = useCountdown(timer, (s) => {
+    if (s === 30) playSound(320, 'sine', 0.2);
+    if (s <= 5 && s > 0) playSound(650, 'triangle', 0.08);
+    if (s === 0) playSound(880, 'sawtooth', 0.45);
+  });
+  const active = running && left > 0;
+  const go = (action, seconds) => act('host:timer', { action, seconds });
+  const choose = (sec) => { save('f2f_timer', sec); go('set', sec); };
   const custom = () => { const n = Number(window.prompt('設定秒數（5–600）', length)); if (n >= 5 && n <= 600) choose(Math.round(n)); };
   return (
     <div className="card stack">
       <div className="row between">
         <span className="row bold"><Timer size={20} className="accent" /><span style={{ fontSize: '1.9rem', fontVariantNumeric: 'tabular-nums' }} className={left <= 5 ? 'danger' : ''}>{left}</span><span className="muted small">秒</span></span>
         <span className="row">
-          <button type="button" className={`btn ${endAt ? 'warn' : 'primary'}`} onClick={() => (endAt ? setEndAt(null) : start(left || length))}>{endAt ? <Pause size={16} /> : <Play size={16} />}{endAt ? '暫停' : '開始'}</button>
-          <button type="button" className="btn" onClick={() => { setEndAt(null); setLeft(length); }}>重置</button>
+          <button type="button" className={`btn ${active ? 'warn' : 'primary'}`} onClick={() => go(active ? 'pause' : 'start')}>{active ? <Pause size={16} /> : <Play size={16} />}{active ? '暫停' : '開始'}</button>
+          <button type="button" className="btn" onClick={() => go('reset')}>重置</button>
         </span>
       </div>
       <div className="row" style={{ gap: '.35rem' }}>
@@ -109,6 +96,7 @@ function SeatSheet({ seat, state, act, onClose, onRole }) {
         {alive && <button type="button" className="btn solid-danger grow big" onClick={() => setAlive(false)}>{dual?.lives === 2 ? '扣一條命' : '出局'}</button>}
         {(!alive || dual?.lives === 1) && <button type="button" className="btn grow big" onClick={() => setAlive(true)}>{dual ? '還一條命' : '恢復存活'}</button>}
       </div>
+      {!state.isSimpleMode && (!alive || dual?.lives === 1) && !state.guns.some((g) => g.seat === seat) && !state.gameResult && state.phase !== 'night' && <button type="button" className="btn" onClick={async () => { if (await act('host:give_gun', { seat })) onClose(); }}><Crosshair size={16} />讓 {seat} 號開槍</button>}
       <details className="inset"><summary>調整陣營</summary>
         <p className="muted small" style={{ margin: '.3rem 0 .6rem' }}>混血兒、野孩子、被感染等情況使用。只影響勝負計算和自爆、決鬥、查驗的判定，不會改變玩家看到的身分。</p>
         <div className="row wrap" style={{ gap: '.4rem' }}>
@@ -173,6 +161,8 @@ export default function HostGame({ state, creds, act, open, onRole, onQr }) {
   const close = () => setPanel(null);
   const openWheel = (mode, list = null) => setWheel({ open: true, mode, seats: list });
   const saveVote = (record) => act('host:save_vote', { record });
+  const gun = !simple && !night && !state.gameResult ? state.guns[0] : null;
+  const undo = () => { if (window.confirm(`復原「${state.undoLabel}」？會回到按下之前的狀態。`)) act('host:undo'); };
   const speakerIndex = state.speechQueue.indexOf(state.currentSpeaker);
 
   const Tool = (key, icon, label, onClick, disabled) => <button key={key} type="button" className="btn grow" style={{ flexDirection: 'column', gap: '.15rem', fontSize: '.82rem', padding: '.4rem .2rem', minWidth: 62 }} disabled={disabled} onClick={onClick}>{icon}{label}</button>;
@@ -208,9 +198,21 @@ export default function HostGame({ state, creds, act, open, onRole, onQr }) {
         {Tool('board', <ListChecks size={18} />, '版型', () => open('board'))}
       </div>
 
+      {gun && (
+        <div className="card stack" style={{ borderColor: 'var(--danger)', borderWidth: 2 }}>
+          <span className="row bold"><Crosshair size={18} className="danger" />{gun.seat} 號（{gun.role}）出局</span>
+          <span className={`small bold ${gun.can === false ? 'danger' : gun.can ? 'ok' : 'warn'}`}>{gun.why}</span>
+          {gun.can === false
+            ? <div className="row"><button type="button" className="btn grow" onClick={() => setPanel('gun')}>仍要開槍</button><button type="button" className="btn primary grow" onClick={() => act('host:shoot', { seat: gun.seat, targets: [] })}>知道了</button></div>
+            : <div className="row"><button type="button" className="btn grow" onClick={() => act('host:shoot', { seat: gun.seat, targets: [] })}>不開槍</button><button type="button" className="btn solid-danger grow" onClick={() => setPanel('gun')}>選擇帶走誰</button></div>}
+        </div>
+      )}
+
+      {state.undoLabel && <button type="button" className="btn sm" style={{ alignSelf: 'flex-start' }} onClick={undo}><Undo2 size={15} />復原：{state.undoLabel}</button>}
+
       {state.ballot && <button type="button" className="btn on" onClick={() => setPanel(state.ballot.type === 'sheriff' ? 'sheriff' : 'vote')}>手機投票中：已投 {state.ballot.sent.length}／{state.ballot.voters.length}，點這裡開票</button>}
 
-      <SpeechTimer resetKey={state.enableSpeechQueue ? `${state.dayNumber}-${state.currentSpeaker}` : null} />
+      <SpeechTimer timer={state.timer} act={act} />
 
       {!simple && (
         <div className="card stack">
@@ -228,7 +230,7 @@ export default function HostGame({ state, creds, act, open, onRole, onQr }) {
             <span className="row bold">{night ? <MoonStar size={18} /> : <Sun size={18} className="warn" />}{night ? `第 ${state.dayNumber} 夜` : state.stage === 'sheriff' ? '警長競選中' : state.dayNumber ? `第 ${state.dayNumber} 天` : '看牌時間'}</span>
             {night ? <span className="row"><button type="button" className="btn sm" onClick={() => { if (window.confirm('取消入夜？今晚選擇的內容會清空。')) act('host:cancel_night'); }}>取消入夜</button><button type="button" className="btn sm primary" onClick={() => setPanel('night')}>夜間流程</button></span>
               : state.stage === 'sheriff' ? <button type="button" className="btn sm primary" onClick={() => setPanel('sheriff')}><Award size={15} />回到競選</button>
-                : <button type="button" className="btn primary" disabled={Boolean(state.gameResult)} onClick={() => { if (window.confirm('進入黑夜？玩家手機會變成全黑。')) act('host:start_night'); }}><MoonStar size={16} />進入黑夜</button>}
+                : <button type="button" className="btn primary" disabled={Boolean(state.gameResult)} onClick={() => { if (window.confirm(`${gun && gun.can !== false ? `${gun.seat} 號的開槍還沒處理。` : ''}進入黑夜？玩家手機會變成全黑。`)) act('host:start_night'); }}><MoonStar size={16} />進入黑夜</button>}
           </div>
           {state.enableSheriff && !night && state.stage !== 'sheriff' && <div className="row between wrap"><span className="row small"><Crown size={16} className="warn" />警長：{state.sheriffSeat ? `${state.sheriffSeat} 號` : '無'}</span><button type="button" className="btn sm" onClick={() => setPanel('badge')}>移交／撕毀</button></div>}
         </div>
@@ -265,6 +267,7 @@ export default function HostGame({ state, creds, act, open, onRole, onQr }) {
       {panel === 'vote' && <DayVoteModal ballot={state.ballot} act={act} alive={alive} sheriffSeat={state.sheriffSeat} isDualRole={state.isDualRole} value={scratch.day} onChange={(v) => patch({ day: v })} onClose={close} onSave={saveVote} onExile={(s) => act('host:set_alive', { seat: s, alive: false, reason: 'exile' })} onWheel={(l) => openWheel('tied', l)} />}
       {panel === 'explode' && <WolfExplodeModal alive={alive} roleOf={(s) => dualCards(s).find((r) => campOf(r, state.roleCamps) === 'wolf') || roleOf(s)} isWolf={holdsWolf} onClose={close} onExplode={(s, force) => act('host:wolf_explode', { seat: s, force })} />}
       {panel === 'duel' && <KnightDuelModal alive={alive} roleOf={roleOf} isWolf={isWolf} onClose={close} onDuel={(k, t) => act('host:knight_duel', { knight: k, target: t })} />}
+      {panel === 'gun' && gun && <GunModal key={gun.seat} gun={gun} alive={alive} onClose={close} onShoot={(targets) => act('host:shoot', { seat: gun.seat, targets })} />}
       {panel === 'end' && <EndGame state={state} act={act} onClose={close} />}
       {panel === 'badge' && (
         <Modal title="警徽" icon={<Crown size={20} className="warn" />} onClose={close} footer={<button type="button" className="btn danger" onClick={async () => { if (await act('host:update_sheriff', { seat: null })) close(); }}>撕毀警徽</button>}>

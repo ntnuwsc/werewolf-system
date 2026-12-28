@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
 import { ArrowLeft, BookOpen, Camera, Crown, Ghost, History, ListChecks, MoonStar, Shuffle, Skull, Trophy } from 'lucide-react';
 import { CAMP, campOf } from '../lib/handbook';
+import { useCountdown } from '../lib/useCountdown';
+import { vibrate } from '../lib/sound';
 import { VoteRecord } from '../components/VoteHistoryModal';
 
 export function PlayerLogin({ invite, busy, onJoin, onBack, onScan }) {
@@ -86,6 +88,22 @@ function VoteScreen({ ballot, sent, act }) {
   );
 }
 
+// 和法官同步的發言倒數。只有正在發言的人會震動提醒
+function SpeakerCard({ state }) {
+  const { timer, currentSpeaker } = state;
+  const mine = currentSpeaker === state.mySeat;
+  const left = useCountdown(timer, (s) => { if (mine && (s === 30 || s === 0)) vibrate(s ? 120 : [200, 100, 200]); });
+  const speaking = state.enableSpeechQueue && currentSpeaker;
+  const show = timer.running || timer.msLeft !== timer.length * 1000;
+  if (!speaking && !show) return null;
+  return (
+    <div className="inset row between bold" style={{ minHeight: 56 }}>
+      <span className="accent">{!speaking ? '發言倒數' : mine ? '輪到你發言' : `${currentSpeaker} 號發言中`}</span>
+      {show && <span role="timer" className={left <= 5 ? 'danger' : left <= 30 ? 'warn' : ''} style={{ fontVariantNumeric: 'tabular-nums' }}>{left > 0 ? <><span style={{ fontSize: '1.7rem' }}>{left}</span> 秒{!timer.running && '（暫停）'}</> : '時間到'}</span>}
+    </div>
+  );
+}
+
 export function PlayerGame({ state, act, open }) {
   const dead = state.mySeat && !state.playerStatus[state.mySeat]?.isAlive;
   const dual = state.myDual;
@@ -105,7 +123,7 @@ export function PlayerGame({ state, act, open }) {
         <button type="button" className="btn sm" onClick={() => open('guide')}><BookOpen size={14} />技能</button>
         <button type="button" className="btn sm" onClick={() => open('history')}><History size={14} />票型</button>
       </div>
-      {state.enableSpeechQueue && state.currentSpeaker && <div className="inset center-text bold accent">{state.currentSpeaker === state.mySeat ? '輪到你發言' : `${state.currentSpeaker} 號發言中`}</div>}
+      <SpeakerCard state={state} />
       <div className="page center" style={{ gap: '1rem' }}>
         {dead && state.ghostRoles ? (
           <>

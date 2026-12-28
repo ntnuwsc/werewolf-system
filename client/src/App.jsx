@@ -34,12 +34,21 @@ function describe(e) {
       ? { text: `騎士 ${e.knight} 號決鬥 ${e.target} 號：${e.target} 號是狼人，${e.result === 'life' ? '第一身分' : ''}出局，準備入夜`, tone: 'danger', stay: true, sound: [880, 'triangle', 0.5], buzz: [150, 100, 150] }
       : { text: `騎士 ${e.knight} 號決鬥 ${e.target} 號：${e.target} 號是好人，騎士${e.result === 'life' ? '第一身分' : ''}出局，白天繼續`, tone: 'warn', stay: true, sound: [220, 'sawtooth', 0.5], buzz: [150, 100, 150] };
     case 'ballot': return { sound: [700, 'triangle', 0.25], buzz: [120, 60, 120] };
+    case 'shoot': {
+      const names = (r) => list(e.results.filter((x) => x.result === r).map((x) => x.seat));
+      const parts = [names('out') && `${names('out')}出局`, names('life') && `${names('life')}第一身分出局，仍在場上`].filter(Boolean);
+      return { text: `${e.seat} 號發動技能，${parts.join('；')}`, tone: 'danger', stay: true, sound: [180, 'sawtooth', 0.4], buzz: [250, 100, 250] };
+    }
+    case 'undo': return { text: '法官更正了上一步，請以目前畫面為準', tone: 'warn', buzz: 80 };
     case 'life': return { text: `${e.seat} 號第一身分出局，仍在場上`, tone: 'warn', sound: [300, 'sawtooth', 0.2], buzz: 80 };
     case 'sheriff': return { sound: [520, 'triangle', 0.3] };
     case 'ended': return { sound: [e.winner === 'wolves' ? 300 : 880, 'triangle', 0.6], buzz: [120, 80, 120] };
     default: return {};
   }
 }
+
+// 更新期間網頁可能比伺服器早換新，缺的欄位先補上預設值，畫面才不會壞掉
+const fill = (s) => ({ timer: { length: 90, msLeft: 90000, running: false }, guns: [], undoLabel: null, ...s });
 
 export default function App() {
   const [theme, setTheme] = useState(() => (THEMES[load('f2f_theme')] ? load('f2f_theme') : 'dark'));
@@ -99,14 +108,15 @@ export default function App() {
     let slow;
     const markOffline = () => { setOnline(false); clearTimeout(slow); slow = setTimeout(() => setOfflineLong(true), 6000); };
     const onConnect = () => { clearTimeout(slow); setOnline(true); setOfflineLong(false); resume(); };
-    const onHost = ({ state: s, backup }) => { setRawState(s); save('f2f_backup', backup); };
-    const onPlayer = (s) => setRawState(s);
+    const onHost = ({ state: s, backup }) => { setRawState(fill(s)); save('f2f_backup', backup); };
+    const onPlayer = (s) => setRawState(fill(s));
     const onClosed = (msg) => leave(msg);
     const onEffect = (e) => {
       const d = describe(e);
       if (d.sound) playSound(...d.sound);
       if (d.buzz) vibrate(d.buzz);
       if (e.type === 'ended') setDialog('result');
+      if (e.type === 'undo') setDialog((d) => (d === 'result' ? null : d));
       if (['night', 'started'].includes(e.type)) { setBanner(null); if (e.type === 'night') setDialog(null); }
       if (e.type === 'ballot' && sessionRef.current?.role === 'player') setDialog(null);
       if (d.text) {
@@ -175,7 +185,7 @@ export default function App() {
 
   const create = async (form) => {
     setBusy(true);
-    const r = await send('host:create_room', form);
+    const r = await send('host:create_room', { ...form, timerLength: load('f2f_timer', 90) });
     setBusy(false);
     if (!r.ok) return say(r.message);
     return enter({ role: 'host', roomCode: r.roomCode, token: r.hostToken });

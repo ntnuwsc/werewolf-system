@@ -132,7 +132,7 @@ export default function NightWizardModal({ state, night, onChange, onClose, onFi
         <span className="muted small">可以直接點座位修改，例如攝夢、殉情等技能造成的結果。</span>
         <SeatGrid seats={seats} selected={casualties} tone="red" onPick={(s) => set({ manual: { ...manual, [s]: !casualties.includes(s) } })} disabled={deadWhy} sub={(s) => (playerDualRoles[s]?.lives === 2 ? `${roleOf(s)}・2 命` : roleOf(s))} />
       </div>
-      {guns.map((s) => <p key={s} className="inset small bold">{s} 號{roleOf(s)}：{s === poison ? '被毒出局，不能開槍' : '可以開槍（其他技能造成的出局請看互動判定）'}</p>)}
+      {guns.map((s) => <p key={s} className="inset small bold">{s} 號{roleOf(s)}：{s === poison ? '被毒出局，不能開槍' : '天亮公布死訊後，會提醒你處理開槍'}</p>)}
       {rules.length > 0 && <details className="inset"><summary>本局角色互動判定（{rules.length}）</summary><ul className="list">{rules.map((r) => <li key={r.text}>{r.text}</li>)}</ul></details>}
     </>
   );
