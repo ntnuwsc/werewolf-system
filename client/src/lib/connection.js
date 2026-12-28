@@ -14,10 +14,10 @@ async function timeoutReason() {
 }
 
 // 送出操作並等伺服器回覆。一定會回傳 { ok, message }，不會默默失敗
-export function send(event, data = {}) {
+export function send(event, data = {}, limit = 7000) {
   return new Promise((resolve) => {
     if (!socket.connected) { resolve({ ok: false, code: 'offline', message: '連線中斷，恢復後請再按一次' }); return; }
-    socket.timeout(7000).emit(event, data, async (err, res) => {
+    socket.timeout(limit).emit(event, data, async (err, res) => {
       resolve(err ? { ok: false, code: 'timeout', message: await timeoutReason() } : res);
     });
   });

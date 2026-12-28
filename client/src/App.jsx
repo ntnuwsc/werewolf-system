@@ -14,6 +14,8 @@ import RoleGuideModal from './components/RoleGuideModal';
 import VoteHistoryModal from './components/VoteHistoryModal';
 import GameOverModal from './components/GameOverModal';
 import QrScannerModal from './components/QrScannerModal';
+import MemberModal from './components/MemberModal';
+import { backFromLine, memberToken, useMember } from './lib/member';
 import NotesModal from './components/NotesModal';
 import ChangelogModal from './components/ChangelogModal';
 import { LATEST } from './data/changelog';
@@ -37,7 +39,8 @@ export default function App() {
   const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState('');
   const [banner, setBanner] = useState(null);
-  const [dialog, setDialog] = useState(null); // board | guide | history | result | qr | scan
+  const member = useMember();
+  const [dialog, setDialog] = useState(backFromLine ? 'member' : null); // board | guide | history | result | qr | scan
   const [guideRole, setGuideRole] = useState(null);
 
   const state = session && rawState?.roomCode === session.roomCode ? rawState : null;
@@ -173,7 +176,7 @@ export default function App() {
   };
   const join = async (form) => {
     setBusy(true);
-    const r = await send('player:join_room', form);
+    const r = await send('player:join_room', { ...form, member: memberToken(form.nickname) });
     setBusy(false);
     if (!r.ok) return say(r.message);
     return enter({ role: 'player', roomCode: r.roomCode, token: r.playerToken });
@@ -229,7 +232,8 @@ export default function App() {
         <button type="button" className="btn big" onClick={() => setScreen('host_setup')}><Play size={20} />我是法官，開新房間</button>
         <button type="button" className="btn plain" onClick={() => setScreen('takeover')}>換裝置，接管房間</button>
         <button type="button" className="btn plain" onClick={() => openDialog('guide')}>查角色技能</button>
-        <button type="button" className="btn plain sm" onClick={() => openDialog('changelog')}>更新日誌（{LATEST}）</button>
+        <button type="button" className="btn plain" onClick={() => openDialog('member')}>{member?.name ? `${member.name}・我的戰績` : '社員登入'}</button>
+        <span className="row" style={{ justifyContent: 'center' }}><button type="button" className="btn plain sm" onClick={() => openDialog('changelog')}>更新日誌（{LATEST}）</button><a className="btn plain sm" style={{ textDecoration: 'none' }} href="/?admin">主控端</a></span>
       </main>
     );
   }
@@ -253,6 +257,7 @@ export default function App() {
       {state?.gameResult && dialog === 'result' && <GameOverModal state={state} onClose={() => setDialog(null)} onReset={isHost ? () => { setDialog(null); act('host:reset_to_lobby'); } : null} onRetry={() => act('host:retry_record')} />}
       {state && isHost && dialog === 'qr' && <QrModal state={state} onClose={() => setDialog(null)} />}
       {state && !isHost && inGame && dialog === 'notes' && state.phase !== 'night' && <NotesModal gameKey={`${state.roomCode}-${state.round || ''}`} seats={Object.keys(state.seats).map(Number)} names={Object.fromEntries(Object.entries(state.seats).map(([s, x]) => [s, x?.nickname]))} isOut={(s) => !state.playerStatus[s]?.isAlive} boardName={state.boardName} boardRoles={state.boardConfig} custom={state.roleCamps} today={state.stage === 'sheriff' ? 'up' : `d${Math.min(20, Math.max(1, state.dayNumber))}`} onClose={() => setDialog(null)} />}
+      {dialog === 'member' && <MemberModal onClose={() => setDialog(null)} />}
       {dialog === 'changelog' && <ChangelogModal onClose={() => setDialog(null)} />}
       <QrScannerModal isOpen={dialog === 'scan'} onClose={() => setDialog(null)} onScanSuccess={scanned} />
       {toast && <div className="toast" role="alert">{toast}</div>}

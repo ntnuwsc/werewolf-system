@@ -14,10 +14,13 @@ export function inRange(at, range, now = new Date()) {
 export function playerStats(games, points = DEFAULT_POINTS) {
   const map = new Map();
   const get = (name) => { if (!map.has(name)) map.set(name, { name, played: 0, judged: 0, won: 0, wolf: 0, wolfWon: 0, good: 0, goodWon: 0, votes: 0, hits: 0, speech: 0, spoke: 0, hosted: 0, last: null }); return map.get(name); };
+  // 登入過的社員以帳號認人，用最近一次的名字；沒登入的以名字認人
+  const latest = new Map();
+  [...games].sort((a, b) => new Date(a.at) - new Date(b.at)).forEach((g) => g.players.forEach((p) => { if (p.account) latest.set(p.account, p.name); }));
   games.forEach((g) => {
     if (g.host) get(g.host).hosted += 1;
     g.players.forEach((p) => {
-      const x = get(p.name);
+      const x = get(latest.get(p.account) || p.name);
       x.played += 1;
       if (!x.last || new Date(g.at) > new Date(x.last)) x.last = g.at;
       if (p.win !== null && p.win !== undefined && p.win !== '') {

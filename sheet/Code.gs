@@ -8,8 +8,9 @@
  */
 const TABS = {
   對局: ['對局編號', '日期', '版型', '人數', '規則', '天數', '勝方', '結束原因', '桌名', '法官', '時長（分）'],
-  玩家紀錄: ['對局編號', '日期', '版型', '座位', '名字', '社員', '身分', '陣營', '結果', '勝（1）負（0）', '發言秒數', '放逐投票次數', '投中狼人次數'],
+  玩家紀錄: ['對局編號', '日期', '版型', '座位', '名字', '社員', '身分', '陣營', '結果', '勝（1）負（0）', '發言秒數', '放逐投票次數', '投中狼人次數', '帳號代碼'],
   復盤: ['對局編號', '日期', '版型', '法官', '復盤內容'],
+  帳號: ['帳號代碼', '名字', '登入方式', '建立日期'],
   名冊: ['名字', '備註'],
   統計: []
 };
@@ -25,6 +26,7 @@ function doPost(e) {
     if (data.type === 'game') saveGame(book, data);
     else if (data.type === 'void') removeGame(book, data.id);
     else if (data.type === 'history') return reply({ ok: true, games: history(book) });
+    else if (data.type === 'account') return reply(account(book, data));
     else if (data.type === 'roster') return reply({ ok: true, names: roster(book) });
     else throw new Error('不認得的類型');
     return reply({ ok: true });
@@ -63,7 +65,7 @@ function saveGame(book, g) {
   const when = new Date(g.at);
   append(book.getSheetByName('對局'), [[g.id, when, safe(g.board), g.seats, (g.winRule === 'all_kill' ? '屠城' : '屠邊') + (g.dual ? '・雙身分' : ''), g.days || '', WINNER[g.winner] || '', safe(g.reason), safe(g.label), safe(g.host), g.minutes || '']]);
   append(book.getSheetByName('玩家紀錄'), g.players.map((p) => [
-    g.id, when, safe(g.board), p.seat, safe(p.name), members.has(p.name) ? '是' : '', safe(p.role), CAMP[p.camp] || '', p.alive ? '存活' : '出局', p.win === null ? '' : p.win ? 1 : 0, p.speech || 0, p.votes || 0, p.votesOnWolf || 0
+    g.id, when, safe(g.board), p.seat, safe(p.name), members.has(p.name) ? '是' : '', safe(p.role), CAMP[p.camp] || '', p.alive ? '存活' : '出局', p.win === null ? '' : p.win ? 1 : 0, p.speech || 0, p.votes || 0, p.votesOnWolf || 0, safe(p.account)
   ]));
   // 工具箱會多送整份復盤文字（身分、每晚行動、票型）
   if (g.report) append(book.getSheetByName('復盤'), [[g.id, when, safe(g.board), safe(g.host), safe(String(g.report).slice(0, 49000))]]);
@@ -96,9 +98,25 @@ function history(book) {
   });
   read('玩家紀錄').forEach((r) => {
     const g = byId[String(r[0])];
-    if (g) g.players.push({ seat: Number(r[3]), name: String(r[4]), role: String(r[6]), camp: key(CAMP, r[7]), alive: r[8] === '存活', win: r[9] === '' ? null : Number(r[9]) === 1, speech: Number(r[10]) || 0, votes: Number(r[11]) || 0, votesOnWolf: Number(r[12]) || 0 });
+    if (g) g.players.push({ seat: Number(r[3]), name: String(r[4]), role: String(r[6]), camp: key(CAMP, r[7]), alive: r[8] === '存活', win: r[9] === '' ? null : Number(r[9]) === 1, speech: Number(r[10]) || 0, votes: Number(r[11]) || 0, votesOnWolf: Number(r[12]) || 0, account: String(r[13] || '') });
   });
   return games;
+}
+
+// 社員帳號：只存代碼、名字和登入方式，不存信箱。有給名字就新增或改名，沒給就查詢
+function account(book, d) {
+  const sheet = book.getSheetByName('帳號');
+  const last = sheet.getLastRow();
+  const rows = last < 2 ? [] : sheet.getRange(2, 1, last - 1, 2).getValues().map((r) => [String(r[0]), String(r[1]).replace(/^'/, '')]);
+  const id = String(d.id || '');
+  if (!/^A[0-9a-f]{20}$/.test(id)) throw new Error('帳號代碼不正確');
+  const at = rows.findIndex((r) => r[0] === id);
+  const name = String(d.name || '').trim().slice(0, 16);
+  if (!name) return { ok: true, name: at < 0 ? null : rows[at][1] };
+  if (rows.some((r, i) => i !== at && r[1] === name)) return { ok: true, name: at < 0 ? null : rows[at][1], taken: true };
+  if (at < 0) append(sheet, [[id, safe(name), safe(d.provider), new Date()]]);
+  else sheet.getRange(at + 2, 2).setValues([[safe(name)]]);
+  return { ok: true, name: name };
 }
 
 function roster(book) {

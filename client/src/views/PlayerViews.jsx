@@ -5,11 +5,13 @@ import { send } from '../lib/connection';
 import { useCountdown } from '../lib/useCountdown';
 import { vibrate } from '../lib/sound';
 import { VoteRecord } from '../components/VoteHistoryModal';
+import { useMember } from '../lib/member';
 import { LogList } from '../components/LogList';
 
 export function PlayerLogin({ invite, busy, onJoin, onBack, onScan }) {
   const [code, setCode] = useState(invite?.roomCode || '');
-  const [name, setName] = useState('');
+  const member = useMember();
+  const [name, setName] = useState(member?.name || '');
   const [pwd, setPwd] = useState(invite?.password || '');
   const digits = (v) => v.replace(/\D/g, '');
   // 有社員名冊時，打一個字就列出符合的名字，讓每次的名字一致

@@ -58,7 +58,7 @@ export default function StatsTab({ call }) {
           <input className="field" placeholder="搜尋名字" aria-label="搜尋名字" value={query} onChange={(e) => setQuery(e.target.value)} />
           <div className="table-wrap"><table className="table"><thead><tr>{COLS.map((c) => <th key={c[0]} aria-sort={sort === c[0] ? 'descending' : undefined}><button type="button" className={sort === c[0] ? 'accent' : ''} onClick={() => setSort(c[0])}>{c[1]}{sort === c[0] && (c[0] === 'name' ? ' ▲' : ' ▼')}</button></th>)}</tr></thead>
             <tbody>{shown.map((x) => <tr key={x.name}>{COLS.map((c) => <td key={c[0]}>{c[2](x)}</td>)}</tr>)}</tbody></table></div>
-          <p className="muted small">名字完全相同才會算同一人。雙身分和沒有確定陣營的玩家只算出席，不算勝率。匿名投票不列入投中狼。</p>
+          <p className="muted small">登入過的社員以帳號認人，沒登入的以名字認人。雙身分和沒有確定陣營的玩家只算出席，不算勝率。匿名投票不列入投中狼。</p>
           <details className="card"><summary>積分算法</summary><div className="grid4" style={{ marginTop: '.6rem' }}>{[['play', '每場出席'], ['win', '每勝一場'], ['hit', '每投中一次狼'], ['host', '每當一次法官']].map(([k, l]) => <label key={k} className="stack small">{l}<input className="field code" type="number" value={points[k]} onChange={(e) => setPoint(k, e.target.value)} /></label>)}</div><p className="muted small" style={{ marginTop: '.5rem' }}>只存在這台裝置，改了會立刻重算。</p></details>
         </>
       ) : view === 'boards' ? (

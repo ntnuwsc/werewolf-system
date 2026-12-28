@@ -434,9 +434,49 @@ const RETRY_MS = process.env.RECORD_RETRY_MS ? [Number(process.env.RECORD_RETRY_
 const wait = (ms) => new Promise((r) => { setTimeout(r, ms); });
 async function callSheet(payload) {
   const res = await fetch(RECORD_URL, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload), signal: AbortSignal.timeout(25000) });
-  const json = await res.json();
+  const body = await res.text();
+  let json;
+  try { json = JSON.parse(body); } catch { throw new Error(sheetProblem(res.status)); }
   if (!json.ok) throw new Error(json.error || '試算表沒有接受');
   return json;
+}
+// Google 回傳網頁而不是資料時，說明最可能的原因。不寫出網址，因為網址等於寫入權限
+function sheetProblem(status) {
+  if (/\/macros\/library\//.test(RECORD_URL)) return 'RECORD_URL 貼成「資料庫」的網址了，要用「網頁應用程式」那個（/exec 結尾）';
+  if (!/\/exec$/.test(RECORD_URL)) return 'RECORD_URL 不是 /exec 結尾，請重新複製「網頁應用程式」的網址';
+  return `Google 沒有執行試算表程式（${status}），通常是還沒授權：請在 Apps Script 執行一次 setup 並允許`;
+}
+
+/* ---------- 社員帳號 ----------
+   用 Google 或 LINE 登入，只向對方確認「是同一個人」，不存信箱。
+   名字存在試算表，所以要有 RECORD_URL 才會啟用。兩個 ID 都是公開資料，不是密碼 */
+const GOOGLE_CLIENT_ID = /^[\w-]+\.apps\.googleusercontent\.com$/.test(process.env.GOOGLE_CLIENT_ID || '') ? process.env.GOOGLE_CLIENT_ID : null;
+const LINE_LIFF_ID = /^\d+-\w+$/.test(process.env.LINE_LIFF_ID || '') ? process.env.LINE_LIFF_ID : null;
+const GOOGLE_VERIFY_URL = process.env.GOOGLE_VERIFY_URL || 'https://oauth2.googleapis.com/tokeninfo';
+const LINE_VERIFY_URL = process.env.LINE_VERIFY_URL || 'https://api.line.me/oauth2/v2.1/verify';
+const MEMBER_DAYS = 90;
+const memberKey = RECORD_URL ? crypto.createHash('sha256').update(`member|${RECORD_URL}`).digest() : null;
+const memberSign = (id, exp) => crypto.createHmac('sha256', memberKey).update(`${id}.${exp}`).digest('base64url');
+const memberToken = (id) => { const exp = Date.now() + MEMBER_DAYS * 24 * 60 * 60 * 1000; return `${id}.${exp}.${memberSign(id, exp)}`; };
+function memberId(t) {
+  if (!memberKey) return null;
+  const [id, exp, sign] = text(t, 200).split('.');
+  if (!/^A[0-9a-f]{20}$/.test(id || '') || !(Number(exp) > Date.now()) || !sign) return null;
+  const a = Buffer.from(sign);
+  const b = Buffer.from(memberSign(id, exp));
+  return a.length === b.length && crypto.timingSafeEqual(a, b) ? id : null;
+}
+async function verifyLogin(provider, idToken) {
+  const signal = AbortSignal.timeout(15000);
+  if (!idToken) throw new UserError('登入沒有完成，請再試一次');
+  let res;
+  if (provider === 'google' && GOOGLE_CLIENT_ID) res = await fetch(`${GOOGLE_VERIFY_URL}?id_token=${encodeURIComponent(idToken)}`, { signal });
+  else if (provider === 'line' && LINE_LIFF_ID) res = await fetch(LINE_VERIFY_URL, { method: 'POST', signal, body: new URLSearchParams({ id_token: idToken, client_id: LINE_LIFF_ID.split('-')[0] }) });
+  else throw new UserError('這個登入方式還沒啟用');
+  const p = await res.json().catch(() => null);
+  const want = provider === 'google' ? { aud: GOOGLE_CLIENT_ID, iss: ['https://accounts.google.com', 'accounts.google.com'] } : { aud: LINE_LIFF_ID.split('-')[0], iss: ['https://access.line.me'] };
+  if (!res.ok || !p?.sub || p.aud !== want.aud || !want.iss.includes(p.iss) || !(Number(p.exp) * 1000 > Date.now())) throw new UserError('登入已過期或無效，請再登入一次', 'denied');
+  return { id: `A${crypto.createHash('sha256').update(`${provider}|${p.sub}`).digest('hex').slice(0, 20)}`, hint: text(p.name, 16) };
 }
 // 同一局的「存檔」和「作廢」要照順序送，避免復原後又被舊的蓋回去
 const sheetQueue = new Map();
@@ -474,7 +514,7 @@ function buildRecord(room, camps) {
       const camp = campAt(s);
       // 雙身分，或還沒確定倒向哪一邊的變動陣營，不算輸贏
       return { seat: s, name: room.seats[s].nickname, role: g.allRoles[s], camp, alive: isAlive(room, s), win: camp && camp !== 'variable' ? wins.includes(camp) : null,
-        speech: room.speech[s] || 0, votes: votes[s]?.total || 0, votesOnWolf: votes[s]?.wolf || 0 };
+        account: Object.values(room.players).find((p) => p.seatNumber === s)?.account || '', speech: room.speech[s] || 0, votes: votes[s]?.total || 0, votesOnWolf: votes[s]?.wolf || 0 };
     })
   };
 }
@@ -1288,8 +1328,45 @@ io.on('connection', (socket) => {
     if (!isAdmin(d?.token)) { ack({ ok: false, code: 'denied', message: '請重新登入主控端' }); return; }
     try { ack({ ok: true, games: await allGames(), saved: Boolean(RECORD_URL) }); } catch (e) {
       console.warn('[試算表] 歷史', e.message);
-      ack({ ok: true, games: [...recent].reverse(), saved: false, warning: '讀不到試算表，目前只有這次開機後的對局' });
+      ack({ ok: true, games: [...recent].reverse(), saved: false, warning: `讀不到試算表，目前只有這次開機後的對局。原因：${e.message}` });
     }
+  });
+
+  /* ===== 社員帳號 ===== */
+  const onMember = (event, handler) => socket.on(event, async (data, ack) => {
+    if (typeof ack !== 'function') return;
+    try { ack({ ok: true, ...(await handler(data && typeof data === 'object' ? data : {})) }); } catch (e) {
+      if (!(e instanceof UserError)) console.warn(`[${event}]`, e.message);
+      ack({ ok: false, code: e.code || 'error', message: e instanceof UserError ? e.message : '暫時連不到社團試算表，請稍後再試' });
+    }
+  });
+  const needMember = (d) => { const id = memberId(d.token); if (!id) throw new UserError('請重新登入', 'denied'); return id; };
+  onMember('member:config', () => ({ google: RECORD_URL ? GOOGLE_CLIENT_ID : null, line: RECORD_URL ? LINE_LIFF_ID : null }));
+  onMember('member:login', async (d) => {
+    if (!RECORD_URL) throw new UserError('帳號登入還沒啟用');
+    socket.data.logins = (socket.data.logins || 0) + 1;
+    if (socket.data.logins > 10) throw new UserError('登入次數過多，請重新整理後再試');
+    const provider = text(d.provider, 10);
+    const { id, hint } = await verifyLogin(provider, text(d.idToken, 6000));
+    const r = await callSheet({ type: 'account', id });
+    return { token: memberToken(id), provider, name: r.name || null, hint };
+  });
+  onMember('member:name', async (d) => {
+    const id = needMember(d);
+    const name = text(d.name, 16);
+    if (!name) throw new UserError('請填寫名字');
+    const r = await callSheet({ type: 'account', id, name, provider: { google: 'Google', line: 'LINE' }[d.provider] || '' });
+    if (r.taken) throw new UserError('這個名字已經有人使用，請換一個，例如加上系級');
+    return { name: r.name };
+  });
+  // 只給自己的紀錄，不會帶出其他人的身分和輸贏
+  onMember('member:games', async (d) => {
+    const id = needMember(d);
+    const games = (await allGames()).flatMap((g) => {
+      const p = g.players.find((x) => x.account === id);
+      return p ? [{ id: g.id, at: g.at, board: g.board, winner: g.winner, seat: p.seat, role: p.role, camp: p.camp, alive: p.alive, win: p.win, votes: p.votes, votesOnWolf: p.votesOnWolf }] : [];
+    });
+    return { games };
   });
 
   /* ===== 玩家 ===== */
@@ -1312,6 +1389,15 @@ io.on('connection', (socket) => {
     const nickname = text(d.nickname, 16);
     if (!nickname) throw new UserError('請填寫暱稱');
 
+    // 登入的社員換手機或重新整理後，直接回到自己的位子
+    const account = memberId(d.member);
+    const mine = account && Object.values(room.players).find((p) => p.account === account);
+    if (mine) {
+      attachPlayer(room, mine);
+      push(room);
+      return { roomCode: room.roomCode, playerToken: mine.playerToken };
+    }
+
     const substituteSeat = Object.hasOwn(room.pendingSubstitutes, nickname) ? room.pendingSubstitutes[nickname] : null;
     if (room.status === 'in-game' && !substituteSeat) {
       throw new UserError('對局已經開始。如果你是換手機，請法官對你的座位按「頂替」');
@@ -1323,7 +1409,7 @@ io.on('connection', (socket) => {
       delete room.players[same.playerToken];
     }
 
-    const player = { playerToken: token(), nickname, seatNumber: null, socketId: null };
+    const player = { playerToken: token(), nickname, seatNumber: null, socketId: null, account };
     room.players[player.playerToken] = player;
     if (substituteSeat) {
       delete room.pendingSubstitutes[nickname];
