@@ -4,7 +4,7 @@ import { socket, send, boot, saveSession, clearSession, SERVER_URL } from './lib
 import { checkHandbook, refreshHandbook } from './lib/handbook';
 import { load, save } from './lib/storage';
 import { describe } from './lib/effects';
-import { playSound, vibrate } from './lib/sound';
+import { playSound, unlockSound, vibrate } from './lib/sound';
 import { HostSetup, HostTakeover, HostLobby, HostDraft, QrModal } from './views/HostViews';
 import { PlayerLogin, PlayerLobby, PlayerGame } from './views/PlayerViews';
 import HostGame from './views/HostGame';
@@ -124,7 +124,7 @@ export default function App() {
     };
   }, [resume, leave]);
 
-  useEffect(() => { checkHandbook(); refreshHandbook(); }, []);
+  useEffect(() => { checkHandbook(); refreshHandbook(); return unlockSound(); }, []);
 
   const inGame = state?.status === 'in-game';
   // 法官在對局中：避免伺服器休眠，並讓螢幕保持亮著
@@ -256,7 +256,7 @@ export default function App() {
       {state && dialog === 'history' && <VoteHistoryModal history={state.voteHistory} onClose={() => setDialog(null)} onDelete={isHost ? (id) => act('host:delete_vote', { id }) : null} />}
       {state?.gameResult && dialog === 'result' && <GameOverModal state={state} onClose={() => setDialog(null)} onReset={isHost ? () => { setDialog(null); act('host:reset_to_lobby'); } : null} onRetry={() => act('host:retry_record')} />}
       {state && isHost && dialog === 'qr' && <QrModal state={state} onClose={() => setDialog(null)} />}
-      {state && !isHost && inGame && dialog === 'notes' && state.phase !== 'night' && <NotesModal gameKey={`${state.roomCode}-${state.round || ''}`} seats={Object.keys(state.seats).map(Number)} names={Object.fromEntries(Object.entries(state.seats).map(([s, x]) => [s, x?.nickname]))} isOut={(s) => !state.playerStatus[s]?.isAlive} boardName={state.boardName} boardRoles={state.boardConfig} custom={state.roleCamps} today={state.stage === 'sheriff' ? 'up' : `d${Math.min(20, Math.max(1, state.dayNumber))}`} onClose={() => setDialog(null)} />}
+      {state && !isHost && inGame && dialog === 'notes' && state.phase !== 'night' && <NotesModal gameKey={`${state.roomCode}-${state.round || ''}`} seats={Object.keys(state.seats).map(Number)} names={Object.fromEntries(Object.entries(state.seats).map(([s, x]) => [s, x?.nickname]))} isOut={(s) => !state.playerStatus[s]?.isAlive} boardName={state.boardName} boardRoles={state.boardConfig} custom={state.roleCamps} me={state.mySeat} history={state.voteHistory} today={state.stage === 'sheriff' ? 'up' : `d${Math.min(20, Math.max(1, state.dayNumber))}`} onClose={() => setDialog(null)} />}
       {dialog === 'member' && <MemberModal onClose={() => setDialog(null)} />}
       {dialog === 'changelog' && <ChangelogModal onClose={() => setDialog(null)} />}
       <QrScannerModal isOpen={dialog === 'scan'} onClose={() => setDialog(null)} onScanSuccess={scanned} />

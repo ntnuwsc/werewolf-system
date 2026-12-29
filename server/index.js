@@ -224,10 +224,14 @@ const snapshot = (room) => structuredClone(Object.fromEntries(UNDO_FIELDS.map((k
 // 依社團手冊：獵人、狼王只有被狼刀或放逐出局才能開槍；白狼王在自爆時發動
 function gunCheck(room, seat, role, cause) {
   const king = ['狼王', '覺醒狼王'].includes(role);
+  // 機械狼學到獵人後，開槍條件和獵人相同
+  if (role === '機械狼' && room.used.learned?.['機械狼'] === '獵人') role = '獵人';
   if (role === '白狼王') return cause === 'explode' ? { can: true, why: '自爆時可以帶走一名玩家' } : null;
   if (role !== '獵人' && !king) return null;
   if (cause === 'dream' && role === '獵人') return { can: false, why: '被夢遊出局，不能開槍' };
   if (cause === 'poison') return { can: false, why: '被毒出局，不能開槍' };
+  if (cause === 'fear') return { can: false, why: '當晚被夢魘恐懼，失去技能，不能開槍' };
+  if (cause === 'follow') return { can: false, why: '跟隨出局，不能開槍' };
   if (cause === 'explode') return null; // 自爆不能開槍，不用另外提醒
   if (cause === 'charm') return { can: null, why: '殉情出局，請依角色互動判定決定' };
   if (king && countCamps(room).wolves === 0) return { can: false, why: '是場上最後一名狼人，不能開槍' };
@@ -236,6 +240,19 @@ function gunCheck(room, seat, role, cause) {
   return { can: null, why: '不是狼刀或放逐造成的出局，請依角色互動判定決定' };
 }
 function flagGun(room, seat, role, cause) {
+  const { bound, idols } = room.used;
+  // 尋香魅影：到下一晚前，綁定的一方出局，另一方跟隨出局
+  if (bound?.includes(seat)) {
+    const other = bound.find((s) => s !== seat);
+    room.used.bound = null;
+    room.used.once = { ...room.used.once, 尋香魅影: true };
+    if (isAlive(room, other)) room.guns.push({ seat, role, kind: 'bind', target: other, shots: 1, can: true, why: `和 ${other} 號被尋香魅影綁定，${other} 號會跟隨出局` });
+  }
+  // 覺醒孤獨少女：偶像被放逐就轉為狼人，其他原因出局就繼承身分
+  const girl = seatList(room).find((s) => room.draftRoles[s] === '覺醒孤獨少女');
+  if (girl && !room.isDualRole && idols?.['覺醒孤獨少女'] === seat && isAlive(room, girl) && !room.used.once?.['孤獨少女轉變']) {
+    room.guns.push({ seat, role, kind: 'heir', target: girl, turn: cause === 'exile', shots: 1, can: true, why: cause === 'exile' ? `偶像被放逐，${girl} 號覺醒孤獨少女轉變為狼人陣營` : `偶像出局，${girl} 號覺醒孤獨少女繼承「${role}」` });
+  }
   // 狼美人出局，被魅惑的玩家殉情；騎士決鬥除外
   const charmed = room.used.charmed;
   if (role === '狼美人' && charmed && charmed !== seat && isAlive(room, charmed)) {
@@ -245,10 +262,13 @@ function flagGun(room, seat, role, cause) {
   const check = gunCheck(room, seat, role, cause);
   if (check) room.guns.push({ seat, role, shots: role === '覺醒狼王' ? 2 : 1, ...check });
 }
+// 記住誰在第幾天、因為什麼出局。狼外婆的隱身和遺志要用
+const noteOut = (room, seat, cause) => { room.used.outs = { ...room.used.outs, [seat]: { day: room.dayNumber, cause } }; };
 // 出局並檢查能不能開槍
 function knock(room, seat, cause) {
   const role = room.draftRoles[seat];
   const result = knockOut(room, seat);
+  if (result === 'out') noteOut(room, seat, cause);
   if (result) flagGun(room, seat, role, cause);
   return result;
 }
@@ -309,7 +329,9 @@ function playerView(room, player) {
     myVote: room.ballot && seat ? { canVote: room.ballot.voters.includes(seat), sent: Object.hasOwn(room.ballot.votes, seat) } : null,
     myDual: dual ? { ...dual, secondsLeft: Math.max(0, Math.ceil((room.dualDeadline - Date.now()) / 1000)) } : null,
     ghostRoles: out ? fullRoles(room) : null,
-    log: out || room.gameResult ? room.log : null // 出局後可以看夜間軌跡
+    log: out || room.gameResult ? room.log : null, // 出局後可以看夜間軌跡
+    // 公布結果後，玩家也能看完整復盤
+    ...(room.gameResult ? { undrawnRoles: room.undrawnRoles, seatCamps: room.seatCamps, speech: room.speech, hostName: room.hostName } : {})
   };
 }
 
@@ -705,16 +727,18 @@ function bringBack(room, seat) {
 
 function applyDawn(room, casualties) {
   const causes = room.nightInfo?.causes || {};
+  const feared = room.nightInfo?.feared || null; // 被夢魘恐懼的人，當晚失去技能
   const twice = room.nightInfo?.twice || []; // 雙能並存：同一晚中兩次傷害，兩條命都沒了
   const results = casualties.map((seat) => {
     const roles = [room.draftRoles[seat]];
     let result = knockOut(room, seat);
     if (result === 'life' && twice.includes(seat)) { roles.push(room.draftRoles[seat]); result = knockOut(room, seat); }
+    if (result === 'out') noteOut(room, seat, causes[seat] || 'other');
     return { seat, roles, result };
   }).filter((r) => r.result);
   const silenced = room.used.silenced && isAlive(room, room.used.silenced) ? room.used.silenced : null;
   // 全部出局後再判斷，才知道狼王是不是最後一狼
-  results.forEach((r) => r.roles.forEach((role) => flagGun(room, r.seat, role, causes[r.seat] || 'other')));
+  results.forEach((r) => r.roles.forEach((role) => flagGun(room, r.seat, role, r.seat === feared && causes[r.seat] !== 'poison' ? 'fear' : causes[r.seat] || 'other')));
   room.nightInfo = null;
   room.pendingCasualties = null;
   room.stage = null;
@@ -974,6 +998,7 @@ io.on('connection', (socket) => {
     const result = knock(room, seat, 'explode');
     room.ballot = null;
     stopTimer(room);
+    room.used.exploded = { day: room.dayNumber, seat }; // 自爆後直接入夜的提醒
     note(room, `${seat} 號（${role}）自爆`);
     effect(room, 'explode', { seat, result }); // 不公布實際角色，避免洩漏是哪一種狼
     updateSuggestion(room);
@@ -1014,9 +1039,30 @@ io.on('connection', (socket) => {
     if (!gun) throw new UserError(`${seat} 號目前沒有要處理的開槍`);
     const targets = [...new Set((Array.isArray(d.targets) ? d.targets : []).map((s) => requireSeat(room, s)))];
     if (targets.length > gun.shots) throw new UserError(`最多帶走 ${gun.shots} 名玩家`);
-    if (targets.includes(seat) || targets.some((s) => !isAlive(room, s))) throw new UserError('只能帶走其他存活的玩家');
+    if (targets.includes(seat) || (gun.kind !== 'heir' && targets.some((s) => !isAlive(room, s)))) throw new UserError('只能帶走其他存活的玩家');
     room.guns = room.guns.filter((g) => g !== gun);
-    if (gun.kind === 'charm') {
+    if (gun.kind === 'heir') {
+      const girl = gun.target;
+      if (targets.length && targets[0] !== girl) throw new UserError('對象不正確');
+      if (targets.length && isAlive(room, girl)) {
+        room.used.once = { ...room.used.once, 孤獨少女轉變: true };
+        if (gun.turn) room.seatCamps[girl] = 'wolf';
+        else {
+          room.draftRoles[girl] = gun.role;
+          delete room.seatCamps[girl];
+          if (gun.role === '女巫') Object.assign(room.used, { antidote: false, poison: false }); // 繼承女巫會獲得兩瓶藥劑
+          if (gun.role === '攝夢人') room.used.lastDreamed = null;
+        }
+        note(room, gun.turn ? `${girl} 號覺醒孤獨少女轉變為狼人陣營` : `${girl} 號覺醒孤獨少女繼承「${gun.role}」`);
+      }
+    } else if (gun.kind === 'bind') {
+      if (targets.length && targets[0] !== gun.target) throw new UserError('跟隨出局的對象不正確');
+      if (targets.length) {
+        const result = knock(room, gun.target, 'follow');
+        note(room, `${gun.target} 號跟隨 ${seat} 號出局`);
+        effect(room, 'follow', { seat: gun.target, result });
+      } else note(room, `${gun.target} 號沒有跟隨出局`);
+    } else if (gun.kind === 'charm') {
       if (targets.length && targets[0] !== gun.target) throw new UserError('殉情的對象不正確');
       if (targets.length) {
         const result = knock(room, gun.target, 'charm');
@@ -1089,7 +1135,7 @@ io.on('connection', (socket) => {
     });
     // 出局原因用來判斷能不能開槍；舊版網頁沒有傳，就從狼刀和毒藥推算
     const causes = {};
-    if (d.causes && typeof d.causes === 'object') Object.entries(d.causes).forEach(([s, c]) => { if (['wolf', 'poison', 'dream', 'charm'].includes(c)) causes[requireSeat(room, s)] = c; });
+    if (d.causes && typeof d.causes === 'object') Object.entries(d.causes).forEach(([s, c]) => { if (['wolf', 'poison', 'dream', 'charm', 'follow'].includes(c)) causes[requireSeat(room, s)] = c; });
     else { if (night.kill) causes[night.kill] = 'wolf'; if (night.poison) causes[night.poison] = 'poison'; }
     // 其他角色的記憶：不能連續的對象、用過的技能、榜樣、學習對象，以及今天生效的詛咒、禁言、魅惑
     const seatOrNull = (v) => (v ? requireSeat(room, v) : null);
@@ -1103,10 +1149,14 @@ io.on('connection', (socket) => {
       charmed: seatOrNull(memo.charmed),
       cursed: seatOrNull(memo.cursed),
       silenced: seatOrNull(memo.silenced),
-      bear: ['roar', 'quiet'].includes(memo.bear) ? memo.bear : null
+      bear: ['roar', 'quiet'].includes(memo.bear) ? memo.bear : null,
+      bound: Array.isArray(memo.bound) && memo.bound.length === 2 ? memo.bound.map((s) => requireSeat(room, s)) : null, // 尋香魅影，到下一晚前有效
+      lastBound: Array.isArray(memo.lastBound) && memo.lastBound.length === 2 ? memo.lastBound.map((s) => requireSeat(room, s)) : null
     });
+    // 整場不能重複的對象（黑蝙蝠）
+    Object.entries(table(memo.past, seatOrNull)).forEach(([k, s]) => { if (s) room.used.past = { ...room.used.past, [k]: [...(room.used.past?.[k] || []), s] }; });
     const twice = room.dualMode === 'both' && Array.isArray(d.twice) ? d.twice.slice(0, 20).map((x) => requireSeat(room, x)) : [];
-    room.nightInfo = { causes, twice };
+    room.nightInfo = { causes, twice, feared: seatOrNull(d.feared) };
     if (room.enableSheriff && !room.sheriffElectionDone && !room.isSimpleMode) {
       room.pendingCasualties = casualties;
       room.stage = 'sheriff';
@@ -1245,6 +1295,8 @@ io.on('connection', (socket) => {
     if (d.record !== false) {
       room.record = buildRecord(room, d.camps);
       remember(room.record);
+      const report = text(d.report, 40000); // 復盤文字：身分、每晚行動、票型，存進試算表的「復盤」分頁
+      if (report) room.record = { ...room.record, report };
       if (RECORD_URL) saveRecord(room);
     }
   }, { undo: '公布結果' });

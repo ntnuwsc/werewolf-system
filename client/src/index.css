@@ -141,6 +141,19 @@ button.chip { min-height: 34px; }
 details > summary { cursor: pointer; font-weight: 700; min-height: 32px; display: flex; align-items: center; }
 details > summary::before { content: "▸ "; margin-right: .3rem; }
 details[open] > summary::before { content: "▾ "; }
+/* 法官照著念的口白 */
+.say { font-size: 1.1rem; font-weight: 700; line-height: 1.5; padding: .55rem .8rem; border-left: 4px solid var(--accent-text); background: var(--bg-primary); border-radius: 0 8px 8px 0; }
+.say .small { display: block; font-weight: 400; }
+.say.end { border-left-color: var(--border-color); }
+/* 法官的下一步，固定在畫面底部 */
+.nextbar { position: sticky; bottom: 0; z-index: 40; display: flex; gap: .6rem; margin: 0 -1rem calc(-1 * max(1rem, env(safe-area-inset-bottom))); padding: .7rem 1rem max(.7rem, env(safe-area-inset-bottom)); background: var(--bg-primary); border-top: 1px solid var(--border-color); }
+.nextbar .btn { flex: 1; min-width: 0; padding-inline: .4rem; }
+.nextbar .btn.primary { flex: 2; }
+/* iPhone 不能震動，改用閃爍提醒 */
+.flash { position: fixed; inset: 0; z-index: 500; pointer-events: none; background: var(--warn); opacity: 0; animation: flash .45s ease-in-out 3; }
+@keyframes flash { 50% { opacity: .75; } }
+.check-row { display: grid; grid-template-columns: 1fr 1fr 1.1fr 36px; gap: .3rem; }
+.check-row .field { appearance: none; padding-inline: .2rem; min-width: 0; text-align: center; text-align-last: center; }
 ul.list { padding-left: 1.15rem; line-height: 1.65; font-size: .9rem; display: flex; flex-direction: column; gap: .3rem; }
 .role-text { font-size: .93rem; line-height: 1.7; white-space: pre-line; }
 .role-text b { color: var(--accent-text); }

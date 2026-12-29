@@ -15,8 +15,31 @@ export function playSound(freq = 440, type = 'sine', duration = 0.12) {
     osc.stop(ctx.currentTime + duration);
   } catch { /* 裝置不支援音效 */ }
 }
+// iPhone 要等使用者碰過畫面才能發出聲音，所以第一次點畫面時先準備好
+export function unlockSound() {
+  const ready = () => {
+    try {
+      ctx = ctx || new (window.AudioContext || window.webkitAudioContext)();
+      if (ctx.state === 'suspended') ctx.resume();
+    } catch { /* 裝置不支援音效 */ }
+  };
+  window.addEventListener('pointerdown', ready, { passive: true });
+  return () => window.removeEventListener('pointerdown', ready);
+}
+export const canVibrate = () => typeof navigator.vibrate === 'function';
 export function vibrate(pattern = [80, 60, 80]) {
   try { navigator.vibrate?.(pattern); } catch { /* iPhone 不支援震動 */ }
+}
+// 白天輪到自己發言時的提醒：能震動就震動，不能震動（iPhone）改用畫面閃爍加聲音
+export function alertMe(pattern, freq = 660) {
+  if (canVibrate()) { vibrate(pattern); return; }
+  document.querySelector('.flash')?.remove();
+  const el = document.createElement('div');
+  el.className = 'flash';
+  document.body.append(el);
+  setTimeout(() => el.remove(), 1500);
+  playSound(freq, 'triangle', 0.35);
+  setTimeout(() => playSound(freq, 'triangle', 0.35), 450);
 }
 
 /* 夜間環境音：直接用程式合成的噪音，沒有音檔，也沒有版權問題。用來蓋掉走動和比手勢的聲音 */

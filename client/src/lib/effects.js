@@ -24,6 +24,7 @@ export function describe(e) {
     }
     case 'reveal': return { text: `${e.seat} 號翻牌為${e.role}，免疫放逐`, tone: 'warn', stay: true, sound: [520, 'triangle', 0.3], buzz: [120, 80, 120] };
     case 'charm': return { text: `${e.seat} 號殉情，${e.result === 'life' ? '第一身分' : ''}出局`, tone: 'danger', stay: true, sound: [180, 'sawtooth', 0.4], buzz: [200, 100, 200] };
+    case 'follow': return { text: `${e.seat} 號跟隨出局`, tone: 'danger', stay: true, sound: [180, 'sawtooth', 0.4], buzz: [200, 100, 200] };
     case 'announce': return { text: `社長公告：${e.message}`, tone: 'accent', stay: true, sound: [660, 'triangle', 0.3], buzz: [100, 60, 100] };
     case 'pin_viewed': return { text: '社長從主控端查看了這個房間的接管碼', tone: 'warn', stay: true };
     case 'undo': return { text: '法官更正了上一步，請以目前畫面為準', tone: 'warn', buzz: 80 };

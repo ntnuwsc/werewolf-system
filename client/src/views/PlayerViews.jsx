@@ -3,7 +3,7 @@ import { ArrowLeft, BookOpen, Camera, Crown, Ghost, History, ListChecks, MoonSta
 import { CAMP, campOf } from '../lib/handbook';
 import { send } from '../lib/connection';
 import { useCountdown } from '../lib/useCountdown';
-import { vibrate } from '../lib/sound';
+import { alertMe } from '../lib/sound';
 import { VoteRecord } from '../components/VoteHistoryModal';
 import { useMember } from '../lib/member';
 import { LogList } from '../components/LogList';
@@ -107,7 +107,9 @@ function VoteScreen({ ballot, sent, act }) {
 function SpeakerCard({ state }) {
   const { timer, currentSpeaker } = state;
   const mine = currentSpeaker === state.mySeat;
-  const left = useCountdown(timer, (s) => { if (mine && (s === 30 || s === 0)) vibrate(s ? 120 : [200, 100, 200]); });
+  const left = useCountdown(timer, (s) => { if (mine && (s === 30 || s === 0)) alertMe(s ? 120 : [200, 100, 200], s ? 660 : 440); });
+  const turn = Boolean(mine && state.enableSpeechQueue && state.phase === 'day');
+  useEffect(() => { if (turn) alertMe([150, 80, 150], 880); }, [turn]);
   const speaking = state.enableSpeechQueue && currentSpeaker;
   const show = timer.running || timer.msLeft !== timer.length * 1000;
   if (!speaking && !show) return null;

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { BookOpen, Compass, Crown, Flame, Heart, History, ListChecks, MoonStar, QrCode, RotateCcw, ScrollText, Sun, Swords, Trophy, Undo2, Vote, Award, Crosshair } from 'lucide-react';
+import { BookOpen, Compass, Crown, Flame, Heart, History, ListChecks, MoonStar, QrCode, RotateCcw, ScrollText, Sun, Swords, Trophy, Undo2, Vote, Award, Crosshair, Link2, Sparkles } from 'lucide-react';
 import { Modal, SeatGrid } from '../components/ui';
 import DualWheelModal from '../components/DualWheelModal';
 import DayVoteModal from '../components/DayVoteModal';
@@ -16,6 +16,8 @@ import { CAMP, CAMP_ORDER, campOf, canonRole, roleInfo } from '../lib/handbook';
 import { send } from '../lib/connection';
 import { AMBIENCE, playSound, setAmbienceVolume, startAmbience, stopAmbience } from '../lib/sound';
 import { load, save } from '../lib/storage';
+import { buildReport } from '../lib/report';
+import { tailsLeft } from '../lib/night';
 
 // 進行到一半的內容（夜間選擇、計票）：本機先更新讓操作順手，同時存到伺服器
 function useScratch(state, creds) {
@@ -117,13 +119,16 @@ function EndGame({ state, act, onClose }) {
   const campAt = (s) => (idol && !state.seatCamps[s] && canonRole(state.draftRoles[s]) === '混血兒' ? base(idol) : base(s)); // 混血兒跟著榜樣
   const camps = () => (state.isDualRole ? {} : Object.fromEntries(Object.keys(state.draftRoles).map((s) => [s, campAt(s)])));
   const open = state.isDualRole ? [] : Object.keys(state.draftRoles).filter((s) => campAt(s) === 'variable');
+  // 復盤文字和結果一起送出，存進試算表；玩家之後在自己的手機上也看得到
+  const allRoles = Object.fromEntries(Object.keys(state.draftRoles).map((s) => [s, state.playerDualRoles[s] ? state.playerDualRoles[s].roles.join('＋') : state.draftRoles[s]]));
+  const finish = async () => { if (await act('host:end_game', { winner, reason, record, camps: camps(), report: buildReport({ ...state, gameResult: { winner, reason, allRoles } }) })) onClose(); };
   return (
     <Modal title="結束對局" icon={<Trophy size={20} className="warn" />} onClose={onClose}
-      footer={<button type="button" className="btn primary" disabled={!winner} onClick={async () => { if (await act('host:end_game', { winner, reason, record, camps: camps() })) onClose(); }}>公布結果與全場身分</button>}>
-      <p className="small muted">按下後，所有玩家的手機都會看到勝負和全場身分。</p>
+      footer={<button type="button" className="btn primary" disabled={!winner} onClick={finish}>公布結果與全場身分</button>}>
+      <p className="small muted">按下後，所有玩家的手機都會看到勝負、全場身分和整局復盤。</p>
       <div className="grid3">{[['good', '好人'], ['wolves', '狼人'], ['third', '第三方']].map(([k, l]) => <button key={k} type="button" className={`tile ${winner === k ? 'on' : ''}`} onClick={() => setWinner(k)}>{l}獲勝</button>)}</div>
       <input className="field" maxLength={60} placeholder="原因（可不填）" value={reason} onChange={(e) => setReason(e.target.value)} />
-      {state.recordOn && <label className="check"><input type="checkbox" checked={record} onChange={(e) => setRecord(e.target.checked)} />留下這局的統計紀錄（出席、勝負）</label>}
+      {state.recordOn && <label className="check"><input type="checkbox" checked={record} onChange={(e) => setRecord(e.target.checked)} />存進社團試算表（出席、勝負、復盤）</label>}
       {state.recordOn && record && open.length > 0 && <p className="warn small">{open.map((s) => `${s} 號（${state.draftRoles[s]}）`).join('、')}還沒決定跟哪一邊，紀錄不會算輸贏。要算的話，先點座位調整陣營。</p>}
     </Modal>
   );
@@ -133,6 +138,7 @@ export default function HostGame({ state, creds, act, open, onRole, onQr }) {
   const [scratch, patch] = useScratch(state, creds);
   const [panel, setPanel] = useState(() => (state.phase === 'night' && !state.isSimpleMode ? 'night' : state.stage === 'sheriff' ? 'sheriff' : null));
   const [seat, setSeat] = useState(null);
+  const [skipNight, setSkipNight] = useState(null); // 自爆後選了「先不要」
   const [wheel, setWheel] = useState({ open: false, mode: 'all', seats: null });
 
   // 日夜切換時自動開啟對應的面板
@@ -165,16 +171,37 @@ export default function HostGame({ state, creds, act, open, onRole, onQr }) {
   const gun = !simple && !night && !state.gameResult ? state.guns[0] : null;
   const undo = () => { if (window.confirm(`復原「${state.undoLabel}」？會回到按下之前的狀態。`)) act('host:undo'); };
   const u = state.used;
+  // 九尾妖狐：白天出局的人也會讓尾巴變少
+  const nine = alive.find((s) => holds(s, '九尾妖狐'));
+  const tails = nine ? tailsLeft(seats.filter((s) => s !== nine && !alive.includes(s)).map(campAt)) : null;
   const today = night || simple || state.gameResult || !state.dayNumber || state.stage === 'sheriff' ? [] : [
     u.bear && (u.bear === 'roar' ? '熊咆哮了' : '熊沒有咆哮'),
     u.silenced && alive.includes(u.silenced) && `${u.silenced} 號被禁言，今天不能出聲`,
     u.cursed && alive.includes(u.cursed) && `${u.cursed} 號被烏鴉詛咒，放逐投票會自動多 1 票，投票結束才公布`,
-    u.charmed && alive.includes(u.charmed) && alive.some((s) => holds(s, '狼美人')) && `${u.charmed} 號被狼美人魅惑，狼美人出局時會提醒你處理殉情`
+    u.charmed && alive.includes(u.charmed) && alive.some((s) => holds(s, '狼美人')) && `${u.charmed} 號被狼美人魅惑，狼美人出局時會提醒你處理殉情`,
+    u.bound?.every((s) => alive.includes(s)) && `${u.bound.join('、')} 號被尋香魅影綁定，一方出局時會提醒你處理`,
+    nine && (tails ? `九尾妖狐 ${nine} 號剩 ${tails} 條尾巴` : `九尾妖狐 ${nine} 號的尾巴用完了，應該出局。請點座位改成出局`)
   ].filter(Boolean);
+  const blown = !simple && !night && !state.gameResult && state.dayNumber > 0 && u.exploded?.day === state.dayNumber;
+  const blownKey = `${u.exploded?.day}-${u.exploded?.seat}`;
+  const toNight = () => { const wait = state.guns.find((g) => g.can !== false); if (window.confirm(`${wait ? `${wait.seat} 號的${{ charm: '殉情', bind: '跟隨出局', heir: '身分變化' }[wait.kind] || '開槍'}還沒處理。` : ''}進入黑夜？玩家手機會變成全黑。`)) act('host:start_night'); };
+  // 畫面底部的下一步：依目前進度決定主要按鈕，另一顆是次要的選擇
+  const voted = Boolean(u.exiled?.day === state.dayNumber || blown || state.voteHistory.some((v) => v.type === 'exile' && v.title.startsWith(`第 ${state.dayNumber} 天`)));
+  const go = (label, onClick) => ({ label, onClick });
+  const nightStep = go('進入黑夜', toNight);
+  const voteStep = go('放逐投票', () => setPanel('vote'));
+  const steps = simple ? [] : state.gameResult ? [go('查看結果', () => open('result'))]
+    : night ? [go('繼續夜間流程', () => setPanel('night'))]
+      : state.stage === 'sheriff' ? [go('繼續警長競選', () => setPanel('sheriff'))]
+        : gun ? [go(`處理 ${gun.seat} 號${{ charm: '的殉情', bind: '的綁定', heir: '的繼承' }[gun.kind] || '開槍'}`, () => window.scrollTo({ top: 0, behavior: 'smooth' }))]
+          : state.suggestion ? [go('結束對局', () => setPanel('end')), nightStep]
+            : state.ballot ? [go('開票', () => setPanel('vote'))]
+              : !state.dayNumber ? [nightStep]
+                : voted ? [nightStep, voteStep] : [voteStep, nightStep];
   const spoken = Object.entries(state.speech || {}).filter(([, v]) => v > 0);
   const speakerIndex = state.speechQueue.indexOf(state.currentSpeaker);
 
-  const Tool = (key, icon, label, onClick, disabled) => <button key={key} type="button" className="btn grow" style={{ flexDirection: 'column', gap: '.15rem', fontSize: '.82rem', padding: '.4rem .2rem', minWidth: 62 }} disabled={disabled} onClick={onClick}>{icon}{label}</button>;
+  const Tool = (key, icon, label, onClick, disabled) => <button key={key} type="button" className="btn grow" style={{ flexDirection: 'column', gap: '.15rem', fontSize: '.82rem', padding: '.4rem 0', minWidth: 0 }} disabled={disabled} onClick={onClick}>{icon}{label}</button>;
 
   return (
     <div className="page">
@@ -196,7 +223,7 @@ export default function HostGame({ state, creds, act, open, onRole, onQr }) {
           </div>
         )}
 
-      <div className="row wrap" style={{ gap: '.4rem' }}>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(50px, 1fr))', gap: '.35rem' }}>
         {Tool('wheel', <Compass size={18} className="accent" />, '轉盤', () => openWheel('all'))}
         {!simple && [
           Tool('vote', <Vote size={18} className="accent" />, '投票', () => setPanel('vote'), night),
@@ -210,11 +237,21 @@ export default function HostGame({ state, creds, act, open, onRole, onQr }) {
 
       {gun && (
         <div className="card stack" style={{ borderColor: 'var(--danger)', borderWidth: 2 }}>
-          <span className="row bold">{gun.kind === 'charm' ? <Heart size={18} className="danger" /> : <Crosshair size={18} className="danger" />}{gun.seat} 號（{gun.role}）出局</span>
+          <span className="row bold">{gun.kind === 'charm' ? <Heart size={18} className="danger" /> : gun.kind === 'bind' ? <Link2 size={18} className="danger" /> : gun.kind === 'heir' ? <Sparkles size={18} className="accent" /> : <Crosshair size={18} className="danger" />}{gun.seat} 號（{gun.role}）出局</span>
           <span className={`small bold ${gun.can === false ? 'danger' : gun.can ? 'ok' : 'warn'}`}>{gun.why}</span>
-          {gun.kind === 'charm' ? <div className="row"><button type="button" className={`btn grow ${gun.can ? '' : 'primary'}`} onClick={() => act('host:shoot', { seat: gun.seat, kind: 'charm', targets: [] })}>不殉情</button><button type="button" className={`btn grow ${gun.can ? 'solid-danger' : ''}`} onClick={() => act('host:shoot', { seat: gun.seat, kind: 'charm', targets: [gun.target] })}>{gun.target} 號殉情出局</button></div> : gun.can === false
+          {gun.kind === 'heir' && !gun.turn && <p className="muted small">按下後，{gun.target} 號的手機會改顯示「{gun.role}」。請在夜晚告訴他。</p>}
+          {gun.kind === 'bind' || gun.kind === 'heir' ? <div className="row"><button type="button" className="btn grow" onClick={() => act('host:shoot', { seat: gun.seat, kind: gun.kind, targets: [] })}>{gun.kind === 'bind' ? '不跟隨' : '不處理'}</button><button type="button" className={`btn grow ${gun.kind === 'bind' ? 'solid-danger' : 'primary'}`} onClick={() => act('host:shoot', { seat: gun.seat, kind: gun.kind, targets: [gun.target] })}>{gun.target} 號{gun.kind === 'bind' ? '跟隨出局' : gun.turn ? '變成狼人' : '繼承身分'}</button></div>
+            : gun.kind === 'charm' ? <div className="row"><button type="button" className={`btn grow ${gun.can ? '' : 'primary'}`} onClick={() => act('host:shoot', { seat: gun.seat, kind: 'charm', targets: [] })}>不殉情</button><button type="button" className={`btn grow ${gun.can ? 'solid-danger' : ''}`} onClick={() => act('host:shoot', { seat: gun.seat, kind: 'charm', targets: [gun.target] })}>{gun.target} 號殉情出局</button></div> : gun.can === false
             ? <div className="row"><button type="button" className="btn grow" onClick={() => setPanel('gun')}>仍要開槍</button><button type="button" className="btn primary grow" onClick={() => act('host:shoot', { seat: gun.seat, targets: [] })}>知道了</button></div>
             : <div className="row"><button type="button" className="btn grow" onClick={() => act('host:shoot', { seat: gun.seat, targets: [] })}>不開槍</button><button type="button" className="btn solid-danger grow" onClick={() => setPanel('gun')}>選擇帶走誰</button></div>}
+        </div>
+      )}
+
+      {blown && !gun && !state.suggestion && skipNight !== blownKey && (
+        <div className="card stack" style={{ borderColor: 'var(--danger)', borderWidth: 2 }}>
+          <span className="row bold"><Flame size={18} className="danger" />{u.exploded.seat} 號自爆，白天結束</span>
+          {state.stage === 'sheriff' ? <><span className="small">昨晚的死訊還沒公布。請先結束警長競選，再進入黑夜。</span><button type="button" className="btn primary" onClick={() => setPanel('sheriff')}>回到競選</button></>
+            : <div className="row"><button type="button" className="btn grow" onClick={() => setSkipNight(blownKey)}>先不要</button><button type="button" className="btn primary grow" onClick={() => act('host:start_night')}><MoonStar size={16} />進入黑夜</button></div>}
         </div>
       )}
 
@@ -243,7 +280,7 @@ export default function HostGame({ state, creds, act, open, onRole, onQr }) {
             <span className="row bold">{night ? <MoonStar size={18} /> : <Sun size={18} className="warn" />}{night ? `第 ${state.dayNumber} 夜` : state.stage === 'sheriff' ? '警長競選中' : state.dayNumber ? `第 ${state.dayNumber} 天` : '看牌時間'}</span>
             {night ? <span className="row"><button type="button" className="btn sm" onClick={() => { if (window.confirm('取消入夜？今晚選擇的內容會清空。')) act('host:cancel_night'); }}>取消入夜</button><button type="button" className="btn sm primary" onClick={() => setPanel('night')}>夜間流程</button></span>
               : state.stage === 'sheriff' ? <button type="button" className="btn sm primary" onClick={() => setPanel('sheriff')}><Award size={15} />回到競選</button>
-                : <button type="button" className="btn primary" disabled={Boolean(state.gameResult)} onClick={() => { if (window.confirm(`${gun && gun.can !== false ? `${gun.seat} 號的${gun.kind === 'charm' ? '殉情' : '開槍'}還沒處理。` : ''}進入黑夜？玩家手機會變成全黑。`)) act('host:start_night'); }}><MoonStar size={16} />進入黑夜</button>}
+                : <button type="button" className="btn sm" disabled={Boolean(state.gameResult)} onClick={toNight}><MoonStar size={16} />進入黑夜</button>}
           </div>
           {state.enableSheriff && !night && state.stage !== 'sheriff' && <div className="row between wrap"><span className="row small"><Crown size={16} className="warn" />警長：{state.sheriffSeat ? `${state.sheriffSeat} 號` : '無'}</span><button type="button" className="btn sm" onClick={() => setPanel('badge')}>移交／撕毀</button></div>}
         </div>
@@ -276,12 +313,14 @@ export default function HostGame({ state, creds, act, open, onRole, onQr }) {
         <button type="button" className="btn danger grow" onClick={() => { if (window.confirm('回到大廳？這局的紀錄會清空。')) act('host:reset_to_lobby'); }}><RotateCcw size={16} />回大廳</button>
       </div>
 
+      {steps.length > 0 && <div className="nextbar">{[...steps].reverse().map((x) => <button key={x.label} type="button" className={`btn ${x === steps[0] ? 'primary' : ''}`} onClick={x.onClick}>{x.label}</button>)}</div>}
+
       {panel === 'night' && night && <NightWizardModal state={state} night={scratch.night || {}} onChange={(n) => patch({ night: n })} onClose={close} onRole={onRole} onFinish={(result) => act('host:finish_night', result)} />}
       {panel === 'sheriff' && state.stage === 'sheriff' && <SheriffElectionModal ballot={state.ballot} act={act} alive={alive} revealed={state.revealed || {}} value={scratch.sheriff} onChange={(v) => patch({ sheriff: v })} onClose={close} onSave={saveVote} onWheel={(l) => openWheel('sheriff', l)} onFinish={(s) => act('host:finish_election', { sheriffSeat: s })} />}
       {panel === 'vote' && <DayVoteModal ballot={state.ballot} act={act} alive={alive} cursed={u.cursed} revealed={state.revealed || {}} isIdiot={(s) => holds(s, '白痴')} onReveal={(s) => act('host:reveal_idiot', { seat: s })} sheriffSeat={state.sheriffSeat} isDualRole={state.isDualRole} value={scratch.day} onChange={(v) => patch({ day: v })} onClose={close} onSave={saveVote} onExile={(s) => act('host:set_alive', { seat: s, alive: false, reason: 'exile' })} onWheel={(l) => openWheel('tied', l)} />}
       {panel === 'explode' && <WolfExplodeModal alive={alive} roleOf={roleOf} isWolf={(s) => campAt(s) === 'wolf'} isDualRole={state.isDualRole} onClose={close} onExplode={(s, force) => act('host:wolf_explode', { seat: s, force })} />}
       {panel === 'duel' && <KnightDuelModal alive={alive} roleOf={(s) => (both ? dualCards(s).join('＋') : roleOf(s))} isKnight={(s) => holds(s, '騎士')} isWolf={isWolf} onClose={close} onDuel={(k, t) => act('host:knight_duel', { knight: k, target: t })} />}
-      {panel === 'gun' && gun && gun.kind !== 'charm' && <GunModal key={gun.seat} gun={gun} alive={alive} onClose={close} onShoot={(targets) => act('host:shoot', { seat: gun.seat, targets })} />}
+      {panel === 'gun' && gun && !gun.kind && <GunModal key={gun.seat} gun={gun} alive={alive} onClose={close} onShoot={(targets) => act('host:shoot', { seat: gun.seat, targets })} />}
       {panel === 'log' && <LogModal log={state.log} onClose={close} />}
       {panel === 'end' && <EndGame state={state} act={act} onClose={close} />}
       {panel === 'badge' && (

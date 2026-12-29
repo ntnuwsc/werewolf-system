@@ -29,7 +29,7 @@ export default function GameOverModal({ onClose, state, onReset, onRetry }) {
         ))}
       </div>
       {record && <div className="inset row between small bold" role="status"><span className={record[1]}>{record[0]}</span>{state.recordStatus === 'failed' && <button type="button" className="btn sm" onClick={onRetry}>再試一次</button>}</div>}
-      {onReset && <ReportBox state={state} />}
+      {state.log && <ReportBox state={state} saved={state.recordStatus === 'saved'} />}
     </Modal>
   );
 }
