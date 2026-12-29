@@ -38,7 +38,7 @@ function doPost(e) {
 }
 
 function doGet() {
-  return ContentService.createTextOutput('狼人殺社團試算表連線正常');
+  return ContentService.createTextOutput('師大狼人殺社試算表連線正常');
 }
 
 // 第一次使用時自動建立分頁，也可以在 Apps Script 手動執行一次
