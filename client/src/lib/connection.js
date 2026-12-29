@@ -3,6 +3,14 @@ import { load, save, drop } from './storage';
 
 export const SERVER_URL = import.meta.env.VITE_SERVER_URL || `http://${window.location.hostname}:3001`;
 export const socket = io(SERVER_URL, { reconnectionDelay: 800, reconnectionDelayMax: 4000 });
+// 免費伺服器閒置後要約 1 分鐘才醒。這段時間重試太快會被主機當成要求太多而擋住（429），反而叫不醒，
+// 所以還沒連上過，或斷線後連試幾次都失敗時，改成等久一點、隔久一點。連上後恢復快速重連
+const pace = (slow) => { socket.io.timeout(slow ? 75000 : 20000); socket.io.reconnectionDelay(slow ? 8000 : 800); socket.io.reconnectionDelayMax(slow ? 20000 : 4000); };
+if (SERVER_URL.startsWith('https:')) {
+  pace(true);
+  socket.on('connect', () => pace(false));
+  socket.io.on('reconnect_attempt', (n) => { if (n >= 4) pace(true); });
+}
 
 // 連得上卻不回覆，通常是舊版伺服器還開著（新版才有 /health）
 async function timeoutReason() {
