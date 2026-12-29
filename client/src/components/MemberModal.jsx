@@ -49,7 +49,7 @@ function SignIn() {
       {config?.google && <div ref={box} style={{ minHeight: 44, display: 'flex', justifyContent: 'center', colorScheme: 'light' }} />}
       {busy && <p className="small center-text">登入中…</p>}
       {error && <p className="warn small bold" role="alert">{error}</p>}
-      <p className="muted small">社團只會存你取的名字和對局紀錄，不會存信箱。{config?.google && '在 LINE 裡面打開這個網頁時，Google 登入可能會被擋，請改用瀏覽器。'}</p>
+      <p className="muted small">社團只會存你取的名字和對局紀錄，不會存信箱（<a href="/privacy.html" target="_blank" rel="noreferrer">隱私權說明</a>）。{config?.google && '在 LINE 裡面打開這個網頁時，Google 登入可能會被擋，請改用瀏覽器。'}</p>
     </>
   );
 }
