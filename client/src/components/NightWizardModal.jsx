@@ -5,6 +5,9 @@ import { MECH, SINGLE, bearRoars, resolveNight, swapMap, tailsLeft } from '../li
 import { scriptOf } from '../lib/script';
 import { CAMP, campOf, canonRole, interactions, meetsWolves, nightSteps, roleInfo, seerResult, useHandbook } from '../lib/handbook';
 
+// 角色的補充說明。手冊有些補充是「一句話＋底下的細項」，攤平成一句一句
+const notesOf = (role) => (roleInfo(role)?.notes || []).flatMap((n) => (typeof n === 'string' ? [n] : [n.t, ...(n.sub || [])]));
+
 // 夜間流程：順序照社團手冊的版型。死訊的算法在 lib/night.js，沒列在那裡的角色只記錄目標
 export default function NightWizardModal({ state, night, onChange, onClose, onFinish, onRole }) {
   const { draftRoles, playerStatus, playerDualRoles, used, totalSeats, seatCamps, roleCamps } = state;
@@ -51,10 +54,15 @@ export default function NightWizardModal({ state, night, onChange, onClose, onFi
   const target = (role) => (mute(role) ? null : chosenBy(role));
   const kill = wolfFear ? null : night.kill;
   const guard = mute('守衛') ? null : night.guard;
-  const saved = !mute('女巫') && Boolean(kill) && night.saved;
   const poison = mute('女巫') ? null : night.poison;
   const dream = mute('攝夢人') ? null : night.dream;
-  const hunts = steps.filter((st) => st.roles.includes('獵魔人') && acts[st.name]).map((st) => ({ hunter: huntersOf(st).find(alive), target: actual(acts[st.name]) })).filter((x) => x.hunter && x.hunter !== fear);
+  // 蝕日侍女：吞噬後在自己的步驟就用掉技能（社長確認，2026-12-29），原本的人今晚沒有技能
+  const maid = holders(['蝕日侍女']).find(alive);
+  const eaten = target('蝕日侍女');
+  const eats = (role) => Boolean(maid) && Boolean(eaten) && canon(eaten).includes(role);
+  const users = (role) => holders([role]).filter(alive).map((s) => (s === eaten && maid ? maid : s)); // 今晚實際使用這個技能的人
+  const saved = !mute('女巫') && Boolean(kill) && night.saved && !(eats('女巫') && kill === maid); // 吞噬來的解藥不能自救
+  const hunts = steps.filter((st) => st.roles.includes('獵魔人') && acts[st.name]).map((st) => ({ hunter: huntersOf(st).find(alive), target: actual(acts[st.name]) })).filter((x) => x.hunter && x.hunter !== fear).map((x) => (x.hunter === eaten && maid ? { ...x, hunter: maid } : x));
   // 機械狼學到的技能，下一晚開始自動處理 MECH 列出的那幾種
   const learnt = used.learned?.['機械狼'];
   const mechSeat = holders(['機械狼']).find(alive);
@@ -74,8 +82,6 @@ export default function NightWizardModal({ state, night, onChange, onClose, onFi
   const looksWolf = (t) => cards(t).some((x) => seerResult(x, seatCamps[t] || campOf(x, roleCamps)) === 'wolf' && !(stealth && canonRole(x) === '狼外婆'));
   // 其他技能直接造成的出局
   const foxes = holders(['咒狐']).filter(alive);
-  const maid = holders(['蝕日侍女']).find(alive);
-  const eaten = target('蝕日侍女');
   const strikes = [];
   const hunted = state.dayNumber >= 2 ? target('狼巫') : null;
   if (hunted && canon(hunted).includes('純白之女')) strikes.push({ seat: hunted, note: `狼巫查驗到純白之女：${hunted} 號出局。` });
@@ -85,11 +91,11 @@ export default function NightWizardModal({ state, night, onChange, onClose, onFi
   if (maid && eaten && eaten === target('流光伯爵') && maid !== actual(dream)) strikes.push({ seat: maid, note: `蝕日侍女吞噬了受流光庇護的 ${eaten} 號，${maid} 號被反噬出局。` });
   const white = state.dayNumber >= 2 ? target('純白之女') : null;
   const { causes, dreamed, notes, twice, bounced, bindDone, guardUsed } = resolveNight({ ...night, kill, guard, saved, poison, dream }, {
-    dreamers, lastDreamed: used.lastDreamed, isWolf, hunts,
-    poisonProof: seats.filter((s) => alive(s) && canon(s).includes('獵魔人')),
+    dreamers: eats('攝夢人') ? [maid] : dreamers, lastDreamed: used.lastDreamed, isWolf, hunts,
+    poisonProof: users('獵魔人'),
     shield: target('流光伯爵'), toxin: target('毒師'), verdict: white && isWolf(white) ? white : null,
     beauties: losing('狼美人'), charmed: target('狼美人'),
-    strikes, foxes, shelter: used.once?.['黑蝙蝠'] ? null : target('黑蝙蝠'), guards: holders(['守衛']).filter(alive), witches: holders(['女巫']).filter(alive),
+    strikes, foxes, shelter: used.once?.['黑蝙蝠'] ? null : target('黑蝙蝠'), guards: users('守衛'), witches: users('女巫'),
     hood: losing('小紅帽')[0] || null, mark: target('小紅帽'), bound: bindOn && bind.length === 2 ? bind.map(actual) : null, wolfProof: legacy,
     mech: mechPick ? { [{ 守衛: 'guard', 女巫: 'poison', 狼人: 'extra' }[learnt] || 'none']: mechPick } : {}
   });
@@ -115,14 +121,28 @@ export default function NightWizardModal({ state, night, onChange, onClose, onFi
   // 今晚到目前為止，這個人能不能開槍
   const gunNow = (s) => (s === fear ? '被恐懼，不能開槍' : causes[s] === 'poison' ? '被毒，不能開槍' : causes[s] === 'dream' && canon(s).includes('獵人') ? '被夢遊出局，不能開槍' : causes[s] === 'follow' ? '跟隨出局，不能開槍' : '可以開槍');
 
-  const renderStep = () => {
+  // 吞噬對象換人時，清掉那個技能已經選的目標
+  const FIELDS = { 守衛: ['guard'], 女巫: ['poison', 'saved', 'selfSave'], 預言家: ['check'], 通靈師: ['psychic'], 覺醒預言家: ['pair'], 攝夢人: ['dream'] };
+  const devour = (key, s) => {
+    const next = { ...night, acts: { ...acts, [key]: acts[key] === s ? null : s } };
+    [acts[key], s].filter(Boolean).flatMap((x) => canon(actual(x))).forEach((role) => {
+      (FIELDS[role] || []).forEach((f) => { next[f] = null; });
+      steps.filter((st) => st.name !== key && st.roles.includes(role)).forEach((st) => { next.acts[st.name] = null; if (next.picks) next.picks = { ...next.picks, [st.name]: [] }; });
+    });
+    onChange(next);
+  };
+
+  // guest：蝕日侍女在自己的步驟使用吞噬來的技能
+  const renderStep = (step, guest = false) => {
     const name = step.name;
-    const list = holders(step.roles);
+    const list = guest ? [maid] : holders(step.roles);
+    if (!guest && maid && eaten && list.filter(alive).length > 0 && list.filter(alive).every((s) => s === eaten)) return (
+      <><p className="small">{who(list)}</p><p className="inset warn small bold">今晚的技能被 {maid} 號蝕日侍女吞噬，已經在她的步驟使用。這裡照念流程，不能行動。</p></>
+    );
     const hush = step.roles.some((x) => mute(x));
     const idle = hush || !list.some(alive);
     const idleNote = <>
       {hush ? <p className="inset warn small bold">被夢魘恐懼：今晚沒有技能，照常念流程。</p> : idle && list.length > 0 && <p className="inset warn small bold">已出局：照常念流程，但不能行動。</p>}
-      {maid && eaten && list.includes(eaten) && <p className="inset warn small bold">{eaten} 號的技能被吞噬，今晚改由 {maid} 號蝕日侍女使用。請在這一步選蝕日侍女的目標。</p>}
     </>;
 
     if (name === '守衛') return (
@@ -144,15 +164,23 @@ export default function NightWizardModal({ state, night, onChange, onClose, onFi
           {hidden.length > 0 && <p className="muted small">不見面的狼：{who(hidden)}</p>}
           {open.length === 0 && hidden.length > 0 && <p className="warn small bold">見面的狼都出局了，由不見面的狼繼承刀權。</p>}
           {wolfFear && <p className="inset warn small bold">狼人被夢魘恐懼：今晚無法擊殺，照常念流程。</p>}
-          <SeatGrid seats={seats} selected={kill} tone="red" onPick={(s) => set({ kill: kill === s ? null : s, saved: false })} disabled={(s) => deadWhy(s) || (wolfFear ? '—' : '')} />
+          <SeatGrid seats={seats} selected={kill} tone="red" onPick={(s) => set({ kill: kill === s ? null : s, ...(eats('女巫') ? {} : { saved: false }) })} disabled={(s) => deadWhy(s) || (wolfFear ? '—' : '')} />
           <p className="muted small">{kill ? `擊殺 ${kill} 號` : '目前：空刀'}</p>
         </>
       );
     }
     if (name === '女巫') {
       const self = kill && list.includes(kill);
-      const stolen = Boolean(maid) && Boolean(eaten) && list.includes(eaten); // 吞噬來的解藥不能自救
-      const noSave = idle || used.antidote || !kill || Boolean(poison) || (self && !stolen && !night.selfSave) || (stolen && kill === maid);
+      // 蝕日侍女比狼人先行動，這時還不知道刀口：解藥會救今晚被擊殺的人
+      if (guest) return (
+        <>
+          <label className="check"><input type="checkbox" checked={Boolean(night.saved)} disabled={used.antidote || Boolean(poison)} onChange={(e) => set({ saved: e.target.checked })} />使用解藥{used.antidote ? '（已用過）' : poison ? '（今晚已用毒藥）' : ''}</label>
+          <p className="muted small">救今晚被狼人擊殺的人，不能自救。{night.saved && kill === maid ? '今晚被擊殺的是她自己，解藥沒有效果。' : ''}</p>
+          <span className="bold">使用毒藥{used.poison ? '（已用過）' : night.saved ? '（今晚已用解藥）' : ''}</span>
+          <SeatGrid seats={seats} selected={poison} tone="purple" onPick={(s) => toggle('poison', s)} disabled={(s) => deadWhy(s) || (used.poison || night.saved ? '—' : '')} />
+        </>
+      );
+      const noSave = idle || used.antidote || !kill || Boolean(poison) || (self && !night.selfSave);
       return (
         <>
           <p className="small">{who(list)}</p>{idleNote}
@@ -169,7 +197,7 @@ export default function NightWizardModal({ state, night, onChange, onClose, onFi
     if (name === '預言家') {
       const t = actual(night.check);
       const bad = t && looksWolf(t) !== legacy;
-      const related = t ? cards(t).flatMap((x) => roleInfo(x)?.notes || []).filter((n) => n.includes('查驗')) : [];
+      const related = t ? cards(t).flatMap(notesOf).filter((n) => n.includes('查驗')) : [];
       return (
         <>
           <p className="small">{who(list)}</p>{idleNote}
@@ -203,7 +231,7 @@ export default function NightWizardModal({ state, night, onChange, onClose, onFi
     }
     if (step.roles.includes('通靈師') && !name.includes('（')) {
       const t = actual(night.psychic);
-      const related = t ? (roleInfo('通靈師')?.notes || []).filter((n) => cards(t).some((x) => n.includes(x))) : [];
+      const related = t ? notesOf('通靈師').filter((n) => cards(t).some((x) => n.includes(x))) : [];
       return (
         <>
           <p className="small">{who(list)}</p>{idleNote}
@@ -288,7 +316,7 @@ export default function NightWizardModal({ state, night, onChange, onClose, onFi
     if (name === '機械狼' && learnt) {
       const last = mechRule?.noRepeat ? used.last?.[`機械狼${learnt}`] : null;
       const t = actual(mechPick);
-      const tips = (roleInfo('機械狼')?.notes || []).flatMap((n) => (typeof n === 'string' ? [n] : [n.t, ...(n.sub || [])])).filter((n, i, all) => n.startsWith(`${learnt}：`) || (learnt === '狼人' && i > all.findIndex((x) => x.startsWith('狼人：')) && all.findIndex((x) => x.startsWith('狼人：')) >= 0));
+      const tips = notesOf('機械狼').filter((n, i, all) => n.startsWith(`${learnt}：`) || (learnt === '狼人' && i > all.findIndex((x) => x.startsWith('狼人：')) && all.findIndex((x) => x.startsWith('狼人：')) >= 0));
       return (
         <>
           <p className="small">{who(list)}</p>{idleNote}
@@ -327,7 +355,7 @@ export default function NightWizardModal({ state, night, onChange, onClose, onFi
       const t = actual(chosen);
       const early = rule.from > state.dayNumber;
       const usedUp = (rule.once || rule.never) && used.once?.[single];
-      const last = rule.noRepeat ? used.last?.[single] : null;
+      const last = rule.noRepeat && !(guest && single === '流光伯爵') ? used.last?.[single] : null; // 侍女可以庇護前一晚被流光伯爵庇護的人
       const resting = rule.rest && Boolean(used.last?.[single]);
       const past = rule.never ? used.past?.[single] || [] : [];
       const idol = used.idols?.[single];
@@ -338,7 +366,7 @@ export default function NightWizardModal({ state, night, onChange, onClose, onFi
       const blocked = early || resting || (rule.voted && state.dayNumber < 2);
       return (
         <>
-          <p className="small">{who(own)}</p>{hush || (off && own.length > 0) || own.includes(eaten) ? idleNote : null}
+          <p className="small">{who(own)}</p>{hush || (off && own.length > 0) ? idleNote : null}
           {single === '蝕日侍女' && <p className="small">告訴他隊友：<b className="danger">{teammates(own).map((s) => `${s} 號${roleOf(s)}`).join('、') || '沒有'}</b></p>}
           {notice(single)}
           {early && <p className="warn small bold">第 {rule.from} 晚才能{rule.verb}，今晚照念流程。</p>}
@@ -347,12 +375,13 @@ export default function NightWizardModal({ state, night, onChange, onClose, onFi
           {rule.voted && state.dayNumber < 2 && <p className="warn small bold">白天還沒有放逐投票，今晚照念流程。</p>}
           {rule.voted && !blocked && !usedUp && <p className="small">{polls.length ? `他白天投過：${voted.length ? `${[...new Set(voted)].join('、')} 號` : '沒有投票'}` : '白天沒有票型紀錄，請自行確認他投過誰。'}</p>}
           {last && <p className="warn small bold">上一晚{rule.verb} {last} 號，今晚不能選同一人。</p>}
-          {!result && !usedUp && !blocked && <SeatGrid seats={seats} selected={chosen} tone={rule.tone} onPick={(s) => set({ acts: { ...acts, [key]: chosen === s ? null : s } })}
+          {!result && !usedUp && !blocked && <SeatGrid seats={seats} selected={chosen} tone={rule.tone} onPick={(s) => (single === '蝕日侍女' ? devour(key, s) : set({ acts: { ...acts, [key]: chosen === s ? null : s } }))}
             disabled={(s) => deadWhy(s) || (off ? '—' : '') || (rule.noSelf && own.includes(s) ? '自己' : '') || (s === last ? '不能連續' : '') || (past.includes(s) ? '選過了' : '') || (rule.foe && isWolf(s) ? '狼人' : '') || (polls.length && !voted.includes(s) ? '沒投他' : '')} />}
           {rule.see && t && <div className="inset center-text stack"><span className="muted small">{chosen} 號的真實身分{moved(chosen) && `（交換後實際驗到 ${t} 號）`}</span><span className="bold" style={{ fontSize: '1.5rem', color: CAMP[campNow(t)].color }}>{roleOf(t)}</span>{single === '純白之女' && white && isWolf(white) && <span className="danger bold small">是狼人，今晚出局</span>}</div>}
           {!rule.see && !usedUp && !blocked && <p className="muted small">{chosen ? `${rule.verb} ${chosen} 號${moved(chosen)}` : `目前：沒有${rule.verb}`}</p>}
           {single === '機械狼' && t && <p className="small">學到「{canonRole(draftRoles[t])}」，下一晚開始生效。</p>}
-          {single === '蝕日侍女' && t && <p className="warn small bold">{t} 號（{roleOf(t)}）今晚沒有技能，改由蝕日侍女使用。目標請在「{roleOf(t)}」那一步選。</p>}
+          {single === '蝕日侍女' && !guest && t && <div className="stack" style={{ borderTop: '1px solid var(--border-color)', paddingTop: '.8rem' }}><span className="bold">獲得「{roleOf(t)}」的技能，現在使用</span>
+            {steps.some((st) => canon(t).some((x) => st.roles.includes(x))) ? renderStep(steps.find((st) => canon(t).some((x) => st.roles.includes(x))), true) : <p className="muted small">這個角色今晚沒有要主動使用的技能。</p>}</div>}
           {single === '夢魘' && t && wolfFear && <p className="warn small bold">恐懼到狼人：狼人今晚無法擊殺。</p>}
           {info?.text && <details className="inset"><summary>{single}的技能</summary><RoleText text={info.text} /></details>}
         </>
@@ -374,21 +403,22 @@ export default function NightWizardModal({ state, night, onChange, onClose, onFi
 
   const rules = interactions(Object.values(draftRoles));
   const pairs = Object.entries(swaps).filter(([, p]) => p.length === 2);
+  const by = (role) => (eats(role) ? `蝕日侍女（吞噬${role}）` : role);
   const log = [
     ...pairs.map(([k, p]) => `${k}：交換 ${p[0]} 號和 ${p[1]} 號`),
-    dream && `攝夢人：攝夢 ${dream} 號`,
-    has('守衛') && `守衛：${guard ? `守護 ${guard} 號` : '空守'}`,
+    dream && `${by('攝夢人')}：攝夢 ${dream} 號`,
+    has('守衛') && `${by('守衛')}：${guard ? `守護 ${guard} 號` : '空守'}`,
     `狼人：${kill ? `擊殺 ${kill} 號` : '空刀'}`,
-    has('女巫') && `女巫：${saved ? `解藥救 ${kill} 號` : poison ? `毒 ${poison} 號` : '未用藥'}`,
-    has('預言家') && `預言家：${night.check && !mute('預言家') ? `查驗 ${night.check} 號` : '未查驗'}`,
-    night.psychic && !mute('通靈師') && `通靈師：查驗 ${night.psychic} 號`,
+    has('女巫') && `${by('女巫')}：${saved ? `解藥救 ${kill} 號` : eats('女巫') && night.saved ? '使用解藥，但沒有救到人' : poison ? `毒 ${poison} 號` : '未用藥'}`,
+    has('預言家') && `${by('預言家')}：${night.check && !mute('預言家') ? `查驗 ${night.check} 號` : '未查驗'}`,
+    night.psychic && !mute('通靈師') && `${by('通靈師')}：查驗 ${night.psychic} 號`,
     fear && `夢魘：恐懼 ${acts[steps.find((st) => st.roles.includes('夢魘')).name]} 號`,
     bindOn && bind.length === 2 && `尋香魅影：綁定 ${bind.join('、')} 號`,
     mechPick && `機械狼（學到${learnt}）：${mechRule.verb} ${mechPick} 號`,
     nine && `九尾妖狐：剩 ${tails} 條尾巴`,
     ...Object.entries(night.picks || {}).filter(([, v]) => v.length).map(([k, v]) => `${k}：${v.join('、')} 號`)
   ].filter(Boolean);
-  steps.forEach((st) => { const k = singleOf(st); if (k && k !== '夢魘' && acts[st.name] && !mute(k)) log.push(`${st.name.replace(/（.*）/, '')}：${SINGLE[k].verb} ${acts[st.name]} 號`); });
+  steps.forEach((st) => { const k = singleOf(st); if (k && k !== '夢魘' && acts[st.name] && !mute(k)) log.push(`${eats(k) ? by(k) : st.name.replace(/（.*）/, '')}：${SINGLE[k].verb} ${acts[st.name]} 號`); });
   if (night.pair?.length === 2) log.push(`覺醒預言家：查驗 ${night.pair.join('、')} 號`);
   const guns = casualties.filter((s) => ['獵人', '狼王'].includes(canonRole(draftRoles[s])));
   // 今晚結束後才知道的事：熊是否咆哮、白天生效的詛咒與禁言
@@ -453,7 +483,7 @@ export default function NightWizardModal({ state, night, onChange, onClose, onFi
             {roleInfo(step.roles[0]) && <button type="button" className="btn sm" style={{ flex: 'none' }} onClick={() => onRole(step.roles[0])}>查技能</button>}
           </div>
           <p className="say">{at === 0 && <span className="muted small">先念「天黑請閉眼」</span>}「{scriptOf(step).ask}」</p>
-          {renderStep()}
+          {renderStep(step)}
           <p className="say end">「{scriptOf(step).close}」</p>
         </>
       ) : <>{summary}<p className="say end">「天亮請睜眼」</p></>}

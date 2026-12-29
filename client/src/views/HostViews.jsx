@@ -7,14 +7,14 @@ import { load, save } from '../lib/storage';
 
 export function HostSetup({ board, onBack, onCreate, busy }) {
   const found = useHandbook().boards.find((b) => b.name === board);
-  const [f, setF] = useState({ totalSeats: found?.players || 12, winRule: 'side_kill', isSimpleMode: !board, isDualRole: false, dualMode: 'order', hostName: load('f2f_host_name', ''), enableSheriff: true, enableSubstitute: false, usePassword: false, password: '' });
+  const [f, setF] = useState({ totalSeats: found?.players || 12, winRule: 'side_kill', isSimpleMode: !board && load('f2f_simple', false) === true, isDualRole: false, dualMode: 'order', hostName: load('f2f_host_name', ''), enableSheriff: true, enableSubstitute: false, usePassword: false, password: '' });
   const set = (patch) => setF((p) => ({ ...p, ...patch }));
   const badPwd = f.usePassword && !/^\d{4}$/.test(f.password);
   const Check = (key, label, hint) => (
     <label className="card check"><input type="checkbox" checked={f[key]} onChange={(e) => set({ [key]: e.target.checked })} /><span>{label}{hint && <span className="muted small" style={{ display: 'block', fontWeight: 400 }}>{hint}</span>}</span></label>
   );
   return (
-    <form className="page narrow center" onSubmit={(e) => { e.preventDefault(); if (badPwd) return; save('f2f_host_name', f.hostName.trim()); onCreate({ ...f, password: f.usePassword ? f.password : '' }); }}>
+    <form className="page narrow center" onSubmit={(e) => { e.preventDefault(); if (badPwd) return; save('f2f_host_name', f.hostName.trim()); if (!board) save('f2f_simple', f.isSimpleMode); onCreate({ ...f, password: f.usePassword ? f.password : '' }); }}>
       <div className="center-text"><h2>建立新對局</h2>{board && <p className={`small ${found ? 'accent' : 'warn'}`} style={{ marginTop: '.3rem' }}>{found ? `版型：${board}，開房後會自動選好` : `手冊裡找不到「${board}」，開房後請自己選版型`}</p>}</div>
       <label className="stack"><span className="muted small">人數</span>
         <select className="field" value={f.totalSeats} onChange={(e) => { const n = Number(e.target.value); set({ totalSeats: n, enableSheriff: n >= 10 }); }}>
@@ -27,8 +27,8 @@ export function HostSetup({ board, onBack, onCreate, busy }) {
         </select></label>
       <label className="stack"><span className="muted small">主持模式（對局中可以切換）</span>
         <select className="field" value={f.isSimpleMode ? 's' : 'w'} onChange={(e) => set({ isSimpleMode: e.target.value === 's' })}>
-          <option value="s">極簡：發牌、轉盤、計時、存活</option>
           <option value="w">智慧向導：引導夜晚、計票、警長</option>
+          <option value="s">極簡：發牌、轉盤、計時、存活</option>
         </select></label>
       {!f.isSimpleMode && Check('enableSheriff', '警長競選')}
       {Check('isDualRole', '雙身分', '每人兩張牌、兩條命')}

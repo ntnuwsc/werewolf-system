@@ -36,7 +36,7 @@ export default function RoleGuideModal({ onClose, boardRoles = [], custom = {}, 
         </div>
         {info?.aliases.length > 0 && <div className="muted small">又稱：{info.aliases.join('、')}</div>}
         {info ? <RoleText text={info.text || '無特殊能力'} /> : <p className="role-text muted">這是自訂角色，社團手冊沒有收錄，請依法官說明。</p>}
-        {info?.notes.length > 0 && <ul className="list">{info.notes.map((n) => <li key={n}>{n}</li>)}</ul>}
+        {info?.notes.length > 0 && <ul className="list">{info.notes.map((n) => (typeof n === 'string' ? <li key={n}>{n}</li> : <li key={n.t}>{n.t}<ul className="list">{(n.sub || []).map((x) => <li key={x}>{x}</li>)}</ul></li>))}</ul>}
       </div>
       {rules.length > 0 && (
         <div className="inset stack">
