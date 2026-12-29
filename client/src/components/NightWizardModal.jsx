@@ -79,13 +79,24 @@ export default function NightWizardModal({ state, night, onChange, onClose, onFi
   const granny = seats.find((s) => canonRole(draftRoles[s]) === '狼外婆');
   const stealth = Boolean(granny) && seats.some((s) => s !== granny && !alive(s) && isWolf(s) && outs[s] && outs[s].cause !== 'explode');
   const legacy = Boolean(granny) && !alive(granny) && outs[granny]?.day === state.dayNumber - 1;
-  const looksWolf = (t) => cards(t).some((x) => seerResult(x, seatCamps[t] || campOf(x, roleCamps)) === 'wolf' && !(stealth && canonRole(x) === '狼外婆'));
+  // 機械狼（社長確認，2026-12-29）：查驗結果照學到的身分。還沒學習，或學到會驗出狼人的狼，才是狼人；其他都是好人。今晚剛學的也算
+  const MECHS = ['大機械狼', '小機械狼'];
+  const learntNow = used.learned?.['機械狼'] || (target('機械狼') && draftRoles[target('機械狼')] ? canonRole(draftRoles[target('機械狼')]) : null);
+  const isMech = (s) => canon(s).includes('機械狼');
+  const seenRole = (s) => cards(s).map((x) => (canonRole(x) === '機械狼' && learntNow ? learntNow : x)).filter(Boolean).join('＋');
+  const mechNote = (s) => (isMech(s) ? learntNow ? `機械狼已學習「${learntNow}」，結果照學到的身分。` : '機械狼還沒學習。'
+    : canon(s).some((x) => MECHS.includes(x)) ? '這裡不會記錄他學到誰。已經學習的話，請照學到的身分告知。' : null);
+  const looksWolf = (t) => cards(t).some((x) => {
+    if (canonRole(x) === '機械狼' && learntNow) return seerResult(learntNow, campOf(learntNow, roleCamps)) === 'wolf';
+    return seerResult(x, seatCamps[t] || campOf(x, roleCamps)) === 'wolf' && !(stealth && canonRole(x) === '狼外婆');
+  });
   // 其他技能直接造成的出局
   const foxes = holders(['咒狐']).filter(alive);
   const strikes = [];
   const hunted = state.dayNumber >= 2 ? target('狼巫') : null;
   if (hunted && canon(hunted).includes('純白之女')) strikes.push({ seat: hunted, note: `狼巫查驗到純白之女：${hunted} 號出局。` });
   const seen = [!mute('預言家') && actual(night.check), ...(!mute('覺醒預言家') && night.pair?.length === 2 ? night.pair.map(actual) : []), mechRule?.see === 'camp' && actual(mechPick)];
+  if (learnt === '咒狐' && mechSeat && seen.includes(mechSeat)) strikes.push({ seat: mechSeat, note: `機械狼學到咒狐，${mechSeat} 號被預言家查驗，出局。` });
   foxes.filter((s) => seen.includes(s)).forEach((s) => strikes.push({ seat: s, note: `咒狐 ${s} 號被預言家查驗，出局。` }));
   if (target('潛行者')) strikes.push({ seat: target('潛行者'), note: `潛行者暗殺 ${target('潛行者')} 號。` });
   if (maid && eaten && eaten === target('流光伯爵') && maid !== actual(dream)) strikes.push({ seat: maid, note: `蝕日侍女吞噬了受流光庇護的 ${eaten} 號，${maid} 號被反噬出局。` });
@@ -197,13 +208,13 @@ export default function NightWizardModal({ state, night, onChange, onClose, onFi
     if (name === '預言家') {
       const t = actual(night.check);
       const bad = t && looksWolf(t) !== legacy;
-      const related = t ? cards(t).flatMap(notesOf).filter((n) => n.includes('查驗')) : [];
+      const related = t ? cards(t).flatMap(notesOf).filter((n) => n.includes('查驗') && !n.startsWith('通靈師：')) : [];
       return (
         <>
           <p className="small">{who(list)}</p>{idleNote}
           {legacy && <p className="inset warn small bold">狼外婆的遺志生效：今晚查驗結果顛倒，下面顯示的就是要給預言家看的結果。</p>}
           <SeatGrid seats={seats} selected={night.check} tone={bad ? 'red' : 'green'} onPick={(s) => toggle('check', s)} disabled={(s) => deadWhy(s) || (idle ? '—' : '') || (list.includes(s) ? '自己' : '')} />
-          {t && <div className="inset center-text stack"><span className="muted small">{night.check} 號的查驗結果（{moved(night.check) && `交換後實際驗到 ${t} 號，`}{roleOf(t)}）</span><span className={`bold ${bad ? 'danger' : 'ok'}`} style={{ fontSize: '1.5rem' }}>{bad ? '狼人' : '好人'}</span>
+          {t && <div className="inset center-text stack"><span className="muted small">{night.check} 號的查驗結果（{moved(night.check) && `交換後實際驗到 ${t} 號，`}{roleOf(t)}）</span><span className={`bold ${bad ? 'danger' : 'ok'}`} style={{ fontSize: '1.5rem' }}>{bad ? '狼人' : '好人'}</span>{mechNote(t) && <span className="warn small">{mechNote(t)}</span>}
             {related.length > 0 && <ul className="list muted" style={{ textAlign: 'left' }}>{related.map((n) => <li key={n}>{n}</li>)}</ul>}</div>}
         </>
       );
@@ -236,7 +247,7 @@ export default function NightWizardModal({ state, night, onChange, onClose, onFi
         <>
           <p className="small">{who(list)}</p>{idleNote}
           <SeatGrid seats={seats} selected={night.psychic} tone="green" onPick={(s) => toggle('psychic', s)} disabled={(s) => deadWhy(s) || (idle ? '—' : '') || (list.includes(s) ? '自己' : '')} />
-          {t && <div className="inset center-text stack"><span className="muted small">{night.psychic} 號的真實身分{moved(night.psychic) && `（交換後實際驗到 ${t} 號）`}</span><span className="bold" style={{ fontSize: '1.5rem', color: CAMP[campNow(t)].color }}>{roleOf(t)}</span>
+          {t && <div className="inset center-text stack"><span className="muted small">{night.psychic} 號的真實身分{moved(night.psychic) && `（交換後實際驗到 ${t} 號）`}</span><span className="bold" style={{ fontSize: '1.5rem', color: CAMP[isMech(t) && learntNow ? campOf(learntNow, roleCamps) : campNow(t)].color }}>{seenRole(t)}</span>{mechNote(t) && <span className="warn small">{mechNote(t)}</span>}
             {related.length > 0 && <ul className="list warn" style={{ textAlign: 'left' }}>{related.map((n) => <li key={n}>{n}</li>)}</ul>}</div>}
         </>
       );
@@ -249,7 +260,7 @@ export default function NightWizardModal({ state, night, onChange, onClose, onFi
         <>
           <p className="small">{who(list)}</p>{idleNote}
           <SeatGrid seats={seats} selected={pair} tone={bad ? 'red' : 'green'} onPick={(s) => set({ pair: pair.includes(s) ? pair.filter((x) => x !== s) : pair.length < 2 ? [...pair, s] : pair })} disabled={(s) => deadWhy(s) || (idle ? '—' : '')} />
-          {pair.length === 2 ? <div className="inset center-text stack"><span className="muted small">{pair.join('、')} 號之中</span><span className={`bold ${bad ? 'danger' : 'ok'}`} style={{ fontSize: '1.5rem' }}>{bad ? '有狼人' : '沒有狼人'}</span></div> : <p className="muted small">請選兩名存活玩家，可以包含自己</p>}
+          {pair.length === 2 ? <div className="inset center-text stack"><span className="muted small">{pair.join('、')} 號之中</span><span className={`bold ${bad ? 'danger' : 'ok'}`} style={{ fontSize: '1.5rem' }}>{bad ? '有狼人' : '沒有狼人'}</span>{real.filter(mechNote).map((s) => <span key={s} className="warn small">{mechNote(s)}</span>)}</div> : <p className="muted small">請選兩名存活玩家，可以包含自己</p>}
         </>
       );
     }
