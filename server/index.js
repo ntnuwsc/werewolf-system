@@ -1394,7 +1394,17 @@ io.on('connection', (socket) => {
     if (!room) throw new UserError('這個房間已經結束', 'not_found');
     return room;
   };
-  onAdmin('admin:watch', (d) => { adminSockets.set(socket.id, d.token); socket.emit('admin:state', adminView()); });
+  // 伺服器剛醒來還沒有幹部名單，先讀完再判斷，才不會把幹部登出
+  socket.on('admin:watch', async (data, ack) => {
+    const d = data && typeof data === 'object' ? data : {};
+    const reply = typeof ack === 'function' ? ack : () => {};
+    if (!club.at && text(d.token, 200).split('.').length === 3) await refreshClub();
+    if (!isAdmin(d.token)) { reply({ ok: false, code: 'denied', message: '請重新登入主控端' }); return; }
+    if (!socket.connected) return;
+    adminSockets.set(socket.id, d.token);
+    socket.emit('admin:state', adminView());
+    reply({ ok: true });
+  });
   // 開桌：先建立房間，法官再用房號和接管碼接手
   onAdmin('admin:create_rooms', (d) => {
     const list = (Array.isArray(d.rooms) ? d.rooms : []).slice(0, 10);
