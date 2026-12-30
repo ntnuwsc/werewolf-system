@@ -175,6 +175,8 @@ ul.list { padding-left: 1.15rem; line-height: 1.65; font-size: .9rem; display: f
 
 /* 主控端 */
 .admin { width: 100%; max-width: 1080px; margin: 0 auto; display: flex; flex-direction: column; gap: 1rem; }
+.admin-nav .btn { white-space: nowrap; }
+@media (max-width: 480px) { .admin-nav svg { display: none; } }
 .admin-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr)); gap: 1rem; }
 .table-wrap { overflow-x: auto; border: 1px solid var(--border-color); border-radius: 10px; }
 .table { width: 100%; border-collapse: collapse; font-size: .9rem; font-variant-numeric: tabular-nums; }

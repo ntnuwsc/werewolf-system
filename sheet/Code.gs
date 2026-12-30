@@ -27,7 +27,8 @@ function doPost(e) {
     else if (data.type === 'void') removeGame(book, data.id);
     else if (data.type === 'history') return reply({ ok: true, games: history(book) });
     else if (data.type === 'account') return reply(account(book, data));
-    else if (data.type === 'members') return reply({ ok: true, accounts: accounts(book).map((a) => ({ id: a.id, name: a.name, member: a.member, guest: a.guest, officer: a.officer })), names: roster(book) });
+    else if (data.type === 'role') { setRole(book, data); return reply({ ok: true, accounts: accounts(book), names: roster(book) }); }
+    else if (data.type === 'members') return reply({ ok: true, accounts: accounts(book), names: roster(book) });
     else if (data.type === 'roster') return reply({ ok: true, names: roster(book) });
     else throw new Error('不認得的類型');
     return reply({ ok: true });
@@ -122,8 +123,18 @@ function accounts(book) {
   const ready = sheet.getRange(1, 5, 1, 3).getValues()[0].join() === TABS.帳號.slice(4).join();
   return last < 2 || !ready ? [] : sheet.getRange(2, 1, last - 1, 7).getValues().filter((r) => r[0]).map((r) => {
     const member = r[4] === true || r[6] === true;
-    return { id: String(r[0]), name: String(r[1]).replace(/^'/, ''), member: member, guest: !member && r[5] === true, officer: r[6] === true };
+    return { id: String(r[0]), name: String(r[1]).replace(/^'/, ''), member: member, guest: !member && r[5] === true, officer: r[6] === true, provider: String(r[2] || '') };
   });
+}
+
+// 主控端勾選名單：role 是 member（社員）、guest（同意的非社員）或 none（其他人）
+function setRole(book, d) {
+  const sheet = book.getSheetByName('帳號');
+  if (sheet.getRange(1, 5, 1, 3).getValues()[0].join() !== TABS.帳號.slice(4).join()) throw new Error('「帳號」分頁的欄位不正確');
+  const last = sheet.getLastRow();
+  const at = last < 2 ? -1 : sheet.getRange(2, 1, last - 1, 1).getValues().findIndex((r) => String(r[0]) === String(d.id));
+  if (at < 0) throw new Error('找不到這個帳號');
+  sheet.getRange(at + 2, 5, 1, 3).setValues([[d.role === 'member' || d.officer === true, d.role === 'guest' && d.officer !== true, d.officer === true]]);
 }
 
 // 帳號：只存代碼、名字和登入方式，不存信箱。有給名字就新增或改名，沒給就查詢

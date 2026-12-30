@@ -46,7 +46,7 @@ export function SignIn({ intro = '登入後，換手機也會回到自己的位�
       <p className="small">{intro}</p>
       {!config && !error && <p className="muted small">讀取中…</p>}
       {config?.google && <div ref={box} style={{ minHeight: 44, display: 'flex', justifyContent: 'center', colorScheme: 'light' }} />}
-      {config?.google && config.line && <p className="small">建議用 Google 登入，之後暗月聯賽也用同一個帳號。LINE 不能登入聯賽，戰績也不會和 Google 合併。</p>}
+      {config?.google && config.line && <p className="small">建議用 Google 登入，之後暗月聯賽也用同一個帳號。LINE 不能登入聯賽，戰績也不會和 Google 合併。請用自己的 Google 帳號，不要用學校信箱，畢業後學校帳號可能會停用。</p>}
       {config?.line && <button type="button" className="btn" disabled={busy} onClick={() => line(config.line, true)}><span aria-hidden="true" style={{ width: 10, height: 10, borderRadius: 5, background: '#06c755' }} />用 LINE 登入</button>}
       {busy && <p className="small center-text">登入中…</p>}
       {error && <p className="warn small bold" role="alert">{error}</p>}

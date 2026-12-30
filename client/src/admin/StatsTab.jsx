@@ -57,7 +57,7 @@ export default function StatsTab({ call }) {
       {!data.saved && !data.warning && <p className="card small">還沒連到社團試算表，目前只有伺服器這次開機後的對局，重新啟動就會消失。連上試算表後會長期保存。</p>}
       <div className="row wrap" style={{ gap: '.4rem' }}>{RANGES.map(([k, l]) => <button key={k} type="button" className={`chip ${range === k ? 'on' : ''}`} onClick={() => setRange(k)}>{l}</button>)}<button type="button" className="btn sm plain" onClick={() => setRound(round + 1)}><RefreshCw size={14} />更新</button></div>
       {marked ? <div className="row wrap" style={{ gap: '.4rem' }}>{WHO.map(([k, l]) => <button key={l} type="button" className={`chip ${club === k ? 'on' : ''}`} aria-pressed={club === k} onClick={() => setClub(k)}>{l}</button>)}</div>
-        : <p className="card small">目前顯示全部玩家。在試算表的「帳號」分頁勾選「社員」或「同意的非社員」後，這裡就能只看社團的人。</p>}
+        : <p className="card small">目前顯示全部玩家。在「名單」勾選社員或同意的非社員後，這裡就能只看社團的人。</p>}
       <div className="card row wrap between"><span className="bold">{games.length} 場</span><span className="small">好人勝 {total('good')}（{percent(total('good'), games.length)}）・狼人勝 {total('wolves')}（{percent(total('wolves'), games.length)}）{total('third') > 0 && `・第三方勝 ${total('third')}`}</span></div>
       <div className="row" style={{ gap: '.4rem' }}>{[['people', club === 'member' && only ? '社員' : '玩家'], ['boards', '版型'], ['games', '對局']].map(([k, l]) => <button key={k} type="button" className={`btn sm grow ${view === k ? 'on' : ''}`} onClick={() => setView(k)}>{l}</button>)}{view !== 'boards' && <button type="button" className="btn sm" disabled={!games.length} onClick={download}><Download size={14} />CSV</button>}</div>
       {!games.length ? <p className="muted center-text">這段期間還沒有紀錄</p> : view === 'people' ? (

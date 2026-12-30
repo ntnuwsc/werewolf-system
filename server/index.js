@@ -431,10 +431,12 @@ function isAdmin(t) {
   const b = Buffer.from(adminSign(part.join('.')));
   if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return false;
   if (!part[1]) return true;
-  // 幹部帳號：社長在試算表取消勾選後，最慢 5 分鐘失效
+  // 幹部帳號：在主控端取消會立刻失效；直接改試算表的話，最慢 5 分鐘失效
   refreshClub();
   return club.officers.has(part[1]);
 }
+// 社長：用共用密碼登入的人。幹部帳號不能指定或移除幹部
+const isHead = (t) => isAdmin(t) && text(t, 200).split('.').length === 2;
 const adminGuard = { fails: 0, until: 0 };
 // 最近的對局留在記憶體，沒有試算表也能看當天的統計；伺服器重新啟動就會清空
 const recent = [];
@@ -560,19 +562,23 @@ function voidRecord(room) {
   pastGames = { at: 0, games: pastGames.games.filter((x) => x.id !== id) };
   if (RECORD_URL) queueSheet(id, () => sendWithRetry({ type: 'void', id })).catch(() => {});
 }
-// 誰是社員、同意的非社員、幹部：由社長在試算表的「帳號」分頁勾選，「名冊」分頁的名字也算社員
-const club = { at: 0, loading: null, accounts: [], members: new Set(), guests: new Set(), officers: new Set(), names: [] };
+// 誰是社員、同意的非社員、幹部：在主控端或試算表的「帳號」分頁勾選，「名冊」分頁的名字也算社員
+const club = { at: 0, rev: 0, loading: null, all: [], accounts: [], members: new Set(), guests: new Set(), officers: new Set(), names: [] };
+function applyClub(r) {
+  club.all = (Array.isArray(r.accounts) ? r.accounts : []).filter((a) => /^A[0-9a-f]{20}$/.test(a?.id || ''));
+  club.accounts = club.all.filter((a) => a.member === true || a.guest === true);
+  club.members = new Set(club.accounts.filter((a) => a.member === true).map((a) => a.id));
+  club.guests = new Set(club.accounts.filter((a) => a.member !== true).map((a) => a.id));
+  club.officers = new Set(club.accounts.filter((a) => a.member === true && a.officer === true).map((a) => a.id));
+  club.names = (Array.isArray(r.names) ? r.names : []).map((n) => text(n, 16)).filter(Boolean);
+  club.failed = null;
+}
 function refreshClub(force) {
   if (!RECORD_URL) return Promise.resolve();
   if (!club.loading && (force || Date.now() - club.at > 5 * 60 * 1000)) {
-    club.loading = callSheet({ type: 'members' }).then((r) => {
-      club.accounts = (Array.isArray(r.accounts) ? r.accounts : []).filter((a) => (a?.member === true || a?.guest === true) && /^A[0-9a-f]{20}$/.test(a.id || ''));
-      club.members = new Set(club.accounts.filter((a) => a.member === true).map((a) => a.id));
-      club.guests = new Set(club.accounts.filter((a) => a.member !== true).map((a) => a.id));
-      club.officers = new Set(club.accounts.filter((a) => a.member === true && a.officer === true).map((a) => a.id));
-      club.names = (Array.isArray(r.names) ? r.names : []).map((n) => text(n, 16)).filter(Boolean);
-      club.failed = null;
-    }, (e) => { club.failed = e; console.warn('[試算表] 社員名單', e.message); }).finally(() => { club.at = Date.now(); club.loading = null; });
+    const rev = club.rev;
+    // 讀取途中剛好有人改了勾選，就不要用讀到的舊名單蓋回去
+    club.loading = callSheet({ type: 'members' }).then((r) => { if (rev === club.rev) applyClub(r); }, (e) => { club.failed = e; console.warn('[試算表] 社員名單', e.message); }).finally(() => { club.at = Date.now(); club.loading = null; });
   }
   return club.loading || Promise.resolve();
 }
@@ -1377,7 +1383,7 @@ io.on('connection', (socket) => {
     if (socket.data.adminTries > 10) { no('嘗試次數過多，請重新整理後再試'); return; }
     await refreshClub(true);
     if (club.officers.has(id)) ack({ ok: true, token: adminToken(id) });
-    else no(club.failed ? '暫時連不到社團試算表，請改用共用密碼登入' : '這個帳號還不是幹部。請社長在試算表的「帳號」分頁勾選「幹部」', 'not_officer');
+    else no(club.failed ? '暫時連不到社團試算表，請改用共用密碼登入' : '這個帳號還不是幹部。請社長在主控端的「名單」把你設為幹部', 'not_officer');
   });
   const onAdmin = (event, handler) => on(event, (d) => {
     if (!isAdmin(d.token)) throw new UserError('請重新登入主控端', 'denied');
@@ -1410,6 +1416,29 @@ io.on('connection', (socket) => {
     return { count: list.length };
   });
   onAdmin('admin:close_room', (d) => { removeRoom(adminRoom(d), '社長已經關閉這個房間'); });
+  // 名單：誰是社員、同意的非社員、幹部。資料只存在試算表的「帳號」分頁
+  const peopleView = (d) => ({ ok: true, head: isHead(d.token), people: club.all.map((a) => ({ id: a.id, name: text(a.name, 16), provider: text(a.provider, 10), role: a.member === true ? 'member' : a.guest === true ? 'guest' : 'none', officer: a.officer === true })) });
+  const onPeople = (event, handler) => socket.on(event, async (data, ack) => {
+    if (typeof ack !== 'function') return;
+    const d = data && typeof data === 'object' ? data : {};
+    if (!isAdmin(d.token)) { ack({ ok: false, code: 'denied', message: '請重新登入主控端' }); return; }
+    if (!RECORD_URL) { ack({ ok: false, code: 'error', message: '還沒連到社團試算表' }); return; }
+    try { await handler(d); ack(peopleView(d)); } catch (e) {
+      if (!(e instanceof UserError)) console.warn(`[${event}]`, e.message);
+      ack({ ok: false, code: 'error', message: e instanceof UserError ? e.message : '暫時連不到社團試算表，請稍後再試' });
+    }
+  });
+  onPeople('admin:people', async () => { await refreshClub(true); if (club.failed) throw club.failed; });
+  onPeople('admin:set_role', async (d) => {
+    const who = club.all.find((a) => a.id === d.id);
+    if (!who || !['member', 'guest', 'none'].includes(d.role)) throw new UserError('找不到這個帳號，請重新整理');
+    const officer = d.officer === true;
+    if ((officer || who.officer === true) && !isHead(d.token)) throw new UserError('只有用共用密碼登入的社長，才能指定、修改或移除幹部');
+    club.rev += 1;
+    const r = await queueSheet('roles', () => callSheet({ type: 'role', id: who.id, role: officer ? 'member' : d.role, officer }));
+    club.rev += 1;
+    applyClub(r);
+  });
   socket.on('admin:games', async (d, ack) => {
     if (typeof ack !== 'function') return;
     if (!isAdmin(d?.token)) { ack({ ok: false, code: 'denied', message: '請重新登入主控端' }); return; }

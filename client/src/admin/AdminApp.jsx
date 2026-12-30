@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { BarChart3, LayoutGrid, LogOut, Megaphone, PlusCircle, WifiOff } from 'lucide-react';
+import { BarChart3, LayoutGrid, LogOut, Megaphone, PlusCircle, Users, WifiOff } from 'lucide-react';
 import { socket, send } from '../lib/connection';
 import RoomsTab from './RoomsTab';
 import OpenTab from './OpenTab';
+import PeopleTab from './PeopleTab';
 import StatsTab from './StatsTab';
 import MemberModal from '../components/MemberModal';
 import { useMember } from '../lib/member';
@@ -11,7 +12,7 @@ import { useMember } from '../lib/member';
 const KEY = 'f2f_admin';
 const read = () => { try { return sessionStorage.getItem(KEY); } catch { return null; } };
 const write = (v) => { try { if (v) sessionStorage.setItem(KEY, v); else sessionStorage.removeItem(KEY); } catch { /* 存不了就每次登入 */ } };
-const TABS = [['rooms', '各桌', LayoutGrid], ['open', '開桌', PlusCircle], ['say', '公告', Megaphone], ['stats', '統計', BarChart3]];
+const TABS = [['rooms', '各桌', LayoutGrid], ['open', '開桌', PlusCircle], ['say', '公告', Megaphone], ['stats', '統計', BarChart3], ['people', '名單', Users]];
 
 export default function AdminApp() {
   const [token, setToken] = useState(read);
@@ -83,7 +84,7 @@ export default function AdminApp() {
         </main>
       ) : (
         <div className="admin">
-          <nav className="row" style={{ gap: '.4rem' }}>{TABS.map(([id, label, Icon]) => <button key={id} type="button" className={`btn grow ${tab === id ? 'primary' : ''}`} style={{ padding: '.4rem' }} aria-current={tab === id ? 'page' : undefined} onClick={() => setTab(id)}><Icon size={16} />{label}</button>)}</nav>
+          <nav className="row admin-nav" style={{ gap: '.4rem' }}>{TABS.map(([id, label, Icon]) => <button key={id} type="button" className={`btn grow ${tab === id ? 'primary' : ''}`} style={{ padding: '.4rem' }} aria-current={tab === id ? 'page' : undefined} onClick={() => setTab(id)}><Icon size={16} />{label}</button>)}</nav>
           {tab === 'rooms' && <RoomsTab state={state} call={call} say={say} onOpen={() => setTab('open')} />}
           {tab === 'open' && <OpenTab call={call} />}
           {tab === 'say' && (
@@ -95,6 +96,7 @@ export default function AdminApp() {
             </form>
           )}
           {tab === 'stats' && <StatsTab call={call} />}
+          {tab === 'people' && <PeopleTab call={call} say={say} />}
         </div>
       )}
       {signIn && <MemberModal onClose={() => setSignIn(false)} />}
