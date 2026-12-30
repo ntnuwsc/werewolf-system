@@ -560,15 +560,16 @@ function voidRecord(room) {
   pastGames = { at: 0, games: pastGames.games.filter((x) => x.id !== id) };
   if (RECORD_URL) queueSheet(id, () => sendWithRetry({ type: 'void', id })).catch(() => {});
 }
-// 誰是社員、誰是幹部：由社長在試算表的「帳號」分頁勾選，「名冊」分頁的名字也算社員
-const club = { at: 0, loading: null, accounts: [], members: new Set(), officers: new Set(), names: [] };
+// 誰是社員、同意的非社員、幹部：由社長在試算表的「帳號」分頁勾選，「名冊」分頁的名字也算社員
+const club = { at: 0, loading: null, accounts: [], members: new Set(), guests: new Set(), officers: new Set(), names: [] };
 function refreshClub(force) {
   if (!RECORD_URL) return Promise.resolve();
   if (!club.loading && (force || Date.now() - club.at > 5 * 60 * 1000)) {
     club.loading = callSheet({ type: 'members' }).then((r) => {
-      club.accounts = (Array.isArray(r.accounts) ? r.accounts : []).filter((a) => a?.member === true && /^A[0-9a-f]{20}$/.test(a.id || ''));
-      club.members = new Set(club.accounts.map((a) => a.id));
-      club.officers = new Set(club.accounts.filter((a) => a.officer === true).map((a) => a.id));
+      club.accounts = (Array.isArray(r.accounts) ? r.accounts : []).filter((a) => (a?.member === true || a?.guest === true) && /^A[0-9a-f]{20}$/.test(a.id || ''));
+      club.members = new Set(club.accounts.filter((a) => a.member === true).map((a) => a.id));
+      club.guests = new Set(club.accounts.filter((a) => a.member !== true).map((a) => a.id));
+      club.officers = new Set(club.accounts.filter((a) => a.member === true && a.officer === true).map((a) => a.id));
       club.names = (Array.isArray(r.names) ? r.names : []).map((n) => text(n, 16)).filter(Boolean);
       club.failed = null;
     }, (e) => { club.failed = e; console.warn('[試算表] 社員名單', e.message); }).finally(() => { club.at = Date.now(); club.loading = null; });
@@ -1413,7 +1414,8 @@ io.on('connection', (socket) => {
     if (typeof ack !== 'function') return;
     if (!isAdmin(d?.token)) { ack({ ok: false, code: 'denied', message: '請重新登入主控端' }); return; }
     await refreshClub();
-    const people = { ids: [...club.members], names: [...new Set([...club.names, ...club.accounts.map((a) => a.name)])] };
+    const nameOf = (set) => club.accounts.filter((a) => set.has(a.id)).map((a) => a.name);
+    const people = { ids: [...club.members], names: [...new Set([...club.names, ...nameOf(club.members)])], guestIds: [...club.guests], guestNames: nameOf(club.guests) };
     try { ack({ ok: true, games: await allGames(), saved: Boolean(RECORD_URL), people }); } catch (e) {
       console.warn('[試算表] 歷史', e.message);
       ack({ ok: true, games: [...recent].reverse(), saved: false, people, warning: `讀不到試算表，目前只有這次開機後的對局。原因：${e.message}` });
@@ -1458,14 +1460,14 @@ io.on('connection', (socket) => {
   });
 
   /* ===== 玩家 ===== */
-  // 名冊只給登入的社員看，而且只回傳符合輸入文字的前 6 個
+  // 名冊只給登入的社員和同意的非社員看，而且只回傳符合輸入文字的前 6 個
   socket.on('player:suggest', async (data, ack) => {
     if (typeof ack !== 'function') return;
     const q = text(data?.q, 16);
     if (!q || !rooms[text(data?.roomCode, 6)]) { ack({ ok: true, names: [] }); return; }
     const id = memberId(data?.member);
     if (id) await refreshClub();
-    if (!id || !club.members.has(id)) { ack({ ok: true, names: [] }); return; }
+    if (!id || !(club.members.has(id) || club.guests.has(id))) { ack({ ok: true, names: [] }); return; }
     const names = await rosterNames().catch(() => []);
     ack({ ok: true, names: names.filter((n) => n.includes(q)).slice(0, 6) });
   });

@@ -10,7 +10,7 @@ const TABS = {
   對局: ['對局編號', '日期', '版型', '人數', '規則', '天數', '勝方', '結束原因', '桌名', '法官', '時長（分）'],
   玩家紀錄: ['對局編號', '日期', '版型', '座位', '名字', '社員', '身分', '陣營', '結果', '勝（1）負（0）', '發言秒數', '放逐投票次數', '投中狼人次數', '帳號代碼'],
   復盤: ['對局編號', '日期', '版型', '法官', '復盤內容'],
-  帳號: ['帳號代碼', '名字', '登入方式', '建立日期', '社員', '幹部'], // 後兩欄由社長勾選，幹部一定也算社員
+  帳號: ['帳號代碼', '名字', '登入方式', '建立日期', '社員', '同意的非社員', '幹部'], // 後三欄由社長勾選，幹部一定也算社員
   名冊: ['名字', '備註'],
   統計: []
 };
@@ -27,7 +27,7 @@ function doPost(e) {
     else if (data.type === 'void') removeGame(book, data.id);
     else if (data.type === 'history') return reply({ ok: true, games: history(book) });
     else if (data.type === 'account') return reply(account(book, data));
-    else if (data.type === 'members') return reply({ ok: true, accounts: accounts(book).map((a) => ({ id: a.id, name: a.name, member: a.member, officer: a.officer })), names: roster(book) });
+    else if (data.type === 'members') return reply({ ok: true, accounts: accounts(book).map((a) => ({ id: a.id, name: a.name, member: a.member, guest: a.guest, officer: a.officer })), names: roster(book) });
     else if (data.type === 'roster') return reply({ ok: true, names: roster(book) });
     else throw new Error('不認得的類型');
     return reply({ ok: true });
@@ -57,13 +57,13 @@ function setup() {
       sheet.setFrozenRows(1);
     }
   });
-  // 舊的「帳號」分頁只有四欄，補上「社員」「幹部」和勾選框
+  // 舊的「帳號」分頁只有四欄，補上「社員」「同意的非社員」「幹部」和勾選框
   const sheet = book.getSheetByName('帳號');
-  const head = sheet.getRange(1, 5, 1, 2).getValues()[0];
-  // E、F 欄已經有別的內容時不動它，也不影響存檔；把內容移走後會自動補上
-  if (!head[0] && !head[1]) {
-    sheet.getRange(1, 5, 1, 2).setValues([['社員', '幹部']]).setFontWeight('bold');
-    if (sheet.getLastRow() > 1) sheet.getRange(2, 5, sheet.getLastRow() - 1, 2).insertCheckboxes();
+  const head = sheet.getRange(1, 5, 1, 3).getValues()[0];
+  // E 到 G 欄已經有別的內容時不動它，也不影響存檔；把內容移走後會自動補上
+  if (!head[0] && !head[1] && !head[2]) {
+    sheet.getRange(1, 5, 1, 3).setValues([TABS.帳號.slice(4)]).setFontWeight('bold');
+    if (sheet.getLastRow() > 1) sheet.getRange(2, 5, sheet.getLastRow() - 1, 3).insertCheckboxes();
   }
   return book;
 }
@@ -71,11 +71,13 @@ function setup() {
 function saveGame(book, g) {
   removeGame(book, g.id);
   const members = new Set(roster(book));
-  const ids = new Set(accounts(book).filter((a) => a.member).map((a) => a.id));
+  const people = accounts(book);
+  const ids = new Set(people.filter((a) => a.member).map((a) => a.id));
+  const guests = new Set(people.filter((a) => a.guest).map((a) => a.id));
   const when = new Date(g.at);
   append(book.getSheetByName('對局'), [[g.id, when, safe(g.board), g.seats, (g.winRule === 'all_kill' ? '屠城' : '屠邊') + (g.dual ? '・雙身分' : ''), g.days || '', WINNER[g.winner] || '', safe(g.reason), safe(g.label), safe(g.host), g.minutes || '']]);
   append(book.getSheetByName('玩家紀錄'), g.players.map((p) => [
-    g.id, when, safe(g.board), p.seat, safe(p.name), ids.has(p.account) || members.has(p.name) ? '是' : '', safe(p.role), CAMP[p.camp] || '', p.alive ? '存活' : '出局', p.win === null ? '' : p.win ? 1 : 0, p.speech || 0, p.votes || 0, p.votesOnWolf || 0, safe(p.account)
+    g.id, when, safe(g.board), p.seat, safe(p.name), ids.has(p.account) || members.has(p.name) ? '是' : guests.has(p.account) ? '非社員' : '', safe(p.role), CAMP[p.camp] || '', p.alive ? '存活' : '出局', p.win === null ? '' : p.win ? 1 : 0, p.speech || 0, p.votes || 0, p.votesOnWolf || 0, safe(p.account)
   ]));
   // 工具箱會多送整份復盤文字（身分、每晚行動、票型）
   if (g.report) append(book.getSheetByName('復盤'), [[g.id, when, safe(g.board), safe(g.host), safe(String(g.report).slice(0, 49000))]]);
@@ -113,12 +115,15 @@ function history(book) {
   return games;
 }
 
-// 所有帳號。「社員」「幹部」由社長在試算表勾選，勾了幹部就算社員
+// 所有帳號，由社長在試算表勾選。勾了幹部就算社員；同時勾社員和非社員時算社員
 function accounts(book) {
   const sheet = book.getSheetByName('帳號');
   const last = sheet.getLastRow();
-  const ready = sheet.getRange(1, 5, 1, 2).getValues()[0].join() === '社員,幹部';
-  return last < 2 || !ready ? [] : sheet.getRange(2, 1, last - 1, 6).getValues().filter((r) => r[0]).map((r) => ({ id: String(r[0]), name: String(r[1]).replace(/^'/, ''), member: r[4] === true || r[5] === true, officer: r[5] === true }));
+  const ready = sheet.getRange(1, 5, 1, 3).getValues()[0].join() === TABS.帳號.slice(4).join();
+  return last < 2 || !ready ? [] : sheet.getRange(2, 1, last - 1, 7).getValues().filter((r) => r[0]).map((r) => {
+    const member = r[4] === true || r[6] === true;
+    return { id: String(r[0]), name: String(r[1]).replace(/^'/, ''), member: member, guest: !member && r[5] === true, officer: r[6] === true };
+  });
 }
 
 // 帳號：只存代碼、名字和登入方式，不存信箱。有給名字就新增或改名，沒給就查詢
@@ -134,7 +139,7 @@ function account(book, d) {
   if (rows.some((r, i) => i !== at && r[1] === name)) return { ok: true, name: at < 0 ? null : rows[at][1], taken: true };
   if (at < 0) {
     append(sheet, [[id, safe(name), safe(d.provider), new Date()]]);
-    if (sheet.getRange(1, 5).getValues()[0][0] === '社員') sheet.getRange(sheet.getLastRow(), 5, 1, 2).insertCheckboxes(); // 預設都沒勾，社長確認後再勾
+    if (sheet.getRange(1, 5).getValues()[0][0] === '社員') sheet.getRange(sheet.getLastRow(), 5, 1, 3).insertCheckboxes(); // 預設都沒勾，社長確認後再勾
   }
   else sheet.getRange(at + 2, 2).setValues([[safe(name)]]);
   return { ok: true, name: name };
