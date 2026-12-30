@@ -232,7 +232,7 @@ export default function App() {
         <button type="button" className="btn big" onClick={() => setScreen('host_setup')}><Play size={20} />我是法官，開新房間</button>
         <button type="button" className="btn plain" onClick={() => setScreen('takeover')}>換裝置，接管房間</button>
         <button type="button" className="btn plain" onClick={() => openDialog('guide')}>查角色技能</button>
-        <button type="button" className="btn plain" onClick={() => openDialog('member')}>{member?.name ? `${member.name}・我的戰績` : '社員登入'}</button>
+        <button type="button" className="btn plain" onClick={() => openDialog('member')}>{member?.name ? `${member.name}・我的戰績` : '登入，看自己的戰績'}</button>
         <span className="row" style={{ justifyContent: 'center' }}><button type="button" className="btn plain sm" onClick={() => openDialog('changelog')}>更新日誌（{LATEST}）</button><a className="btn plain sm" style={{ textDecoration: 'none' }} href="/?admin">主控端</a></span>
       </main>
     );

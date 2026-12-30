@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Download, RefreshCw } from 'lucide-react';
-import { DEFAULT_POINTS, boardStats, inRange, playerStats, toCsv } from '../lib/stats';
+import { DEFAULT_POINTS, boardStats, hasMembers, inRange, memberCheck, playerStats, toCsv } from '../lib/stats';
 import { clock, percent } from '../lib/format';
 import { load, save } from '../lib/storage';
 
@@ -24,13 +24,17 @@ export default function StatsTab({ call }) {
   const [data, setData] = useState(null);
   const [range, setRange] = useState('term');
   const [view, setView] = useState('people');
+  const [club, setClub] = useState(true);
   const [sort, setSort] = useState('points');
   const [query, setQuery] = useState('');
   const [points, setPoints] = useState(() => ({ ...DEFAULT_POINTS, ...load('f2f_points', {}) }));
   const [round, setRound] = useState(0);
   useEffect(() => { let live = true; call('admin:games').then((r) => { if (live && r.ok) setData(r); }); return () => { live = false; }; }, [call, round]);
-  const games = useMemo(() => (data?.games || []).filter((g) => inRange(g.at, range)), [data, range]);
-  const people = useMemo(() => playerStats(games, points), [games, points]);
+  // 只看社員：對局至少有一位社員才列入，名單只列社員。還沒勾選任何社員時顯示全部
+  const marked = hasMembers(data?.people);
+  const only = useMemo(() => (club && marked ? memberCheck(data.people) : null), [club, marked, data]);
+  const games = useMemo(() => (data?.games || []).filter((g) => inRange(g.at, range) && (!only || g.players.some(only.player))), [data, range, only]);
+  const people = useMemo(() => playerStats(games, points, only), [games, points, only]);
   const boards = useMemo(() => boardStats(games), [games]);
   if (!data) return <p className="muted center-text">讀取中…</p>;
   const key = COLS.find((c) => c[0] === sort);
@@ -41,7 +45,7 @@ export default function StatsTab({ call }) {
       : [['日期', '桌名', '版型', '勝方', '天數', '法官', '玩家'], ...games.map((g) => [new Date(g.at).toLocaleString('zh-TW'), g.label, g.board, WIN[g.winner], g.days, g.host, g.players.map((p) => `${p.seat}${p.name}`).join('、')])];
     const a = document.createElement('a');
     a.href = URL.createObjectURL(new Blob([toCsv(rows)], { type: 'text/csv' }));
-    a.download = `狼人殺${view === 'people' ? '社員統計' : '對局紀錄'}.csv`;
+    a.download = `狼人殺${view === 'people' ? (only ? '社員統計' : '玩家統計') : '對局紀錄'}.csv`;
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 5000);
   };
@@ -51,14 +55,16 @@ export default function StatsTab({ call }) {
       {data.warning && <p className="card warn small bold">{data.warning}</p>}
       {!data.saved && !data.warning && <p className="card small">還沒連到社團試算表，目前只有伺服器這次開機後的對局，重新啟動就會消失。連上試算表後會長期保存。</p>}
       <div className="row wrap" style={{ gap: '.4rem' }}>{RANGES.map(([k, l]) => <button key={k} type="button" className={`chip ${range === k ? 'on' : ''}`} onClick={() => setRange(k)}>{l}</button>)}<button type="button" className="btn sm plain" onClick={() => setRound(round + 1)}><RefreshCw size={14} />更新</button></div>
+      {marked ? <div className="row wrap" style={{ gap: '.4rem' }}>{[[true, '只看社員'], [false, '全部玩家']].map(([k, l]) => <button key={l} type="button" className={`chip ${club === k ? 'on' : ''}`} aria-pressed={club === k} onClick={() => setClub(k)}>{l}</button>)}</div>
+        : <p className="card small">目前顯示全部玩家。在試算表的「帳號」分頁勾選「社員」後，這裡就能只看社員。</p>}
       <div className="card row wrap between"><span className="bold">{games.length} 場</span><span className="small">好人勝 {total('good')}（{percent(total('good'), games.length)}）・狼人勝 {total('wolves')}（{percent(total('wolves'), games.length)}）{total('third') > 0 && `・第三方勝 ${total('third')}`}</span></div>
-      <div className="row" style={{ gap: '.4rem' }}>{[['people', '社員'], ['boards', '版型'], ['games', '對局']].map(([k, l]) => <button key={k} type="button" className={`btn sm grow ${view === k ? 'on' : ''}`} onClick={() => setView(k)}>{l}</button>)}{view !== 'boards' && <button type="button" className="btn sm" disabled={!games.length} onClick={download}><Download size={14} />CSV</button>}</div>
+      <div className="row" style={{ gap: '.4rem' }}>{[['people', only ? '社員' : '玩家'], ['boards', '版型'], ['games', '對局']].map(([k, l]) => <button key={k} type="button" className={`btn sm grow ${view === k ? 'on' : ''}`} onClick={() => setView(k)}>{l}</button>)}{view !== 'boards' && <button type="button" className="btn sm" disabled={!games.length} onClick={download}><Download size={14} />CSV</button>}</div>
       {!games.length ? <p className="muted center-text">這段期間還沒有紀錄</p> : view === 'people' ? (
         <>
           <input className="field" placeholder="搜尋名字" aria-label="搜尋名字" value={query} onChange={(e) => setQuery(e.target.value)} />
           <div className="table-wrap"><table className="table"><thead><tr>{COLS.map((c) => <th key={c[0]} aria-sort={sort === c[0] ? 'descending' : undefined}><button type="button" className={sort === c[0] ? 'accent' : ''} onClick={() => setSort(c[0])}>{c[1]}{sort === c[0] && (c[0] === 'name' ? ' ▲' : ' ▼')}</button></th>)}</tr></thead>
             <tbody>{shown.map((x) => <tr key={x.name}>{COLS.map((c) => <td key={c[0]}>{c[2](x)}</td>)}</tr>)}</tbody></table></div>
-          <p className="muted small">登入過的社員以帳號認人，沒登入的以名字認人。雙身分和沒有確定陣營的玩家只算出席，不算勝率。匿名投票不列入投中狼。</p>
+          <p className="muted small">{only && '只列社員；有社員參加的對局才會算進來。'}登入過的人以帳號認人，沒登入的以名字認人。雙身分和沒有確定陣營的玩家只算出席，不算勝率。匿名投票不列入投中狼。</p>
           <details className="card"><summary>積分算法</summary><div className="grid4" style={{ marginTop: '.6rem' }}>{[['play', '每場出席'], ['win', '每勝一場'], ['hit', '每投中一次狼'], ['host', '每當一次法官']].map(([k, l]) => <label key={k} className="stack small">{l}<input className="field code" type="number" value={points[k]} onChange={(e) => setPoint(k, e.target.value)} /></label>)}</div><p className="muted small" style={{ marginTop: '.5rem' }}>只存在這台裝置，改了會立刻重算。</p></details>
         </>
       ) : view === 'boards' ? (

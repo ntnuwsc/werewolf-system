@@ -402,11 +402,11 @@ const screens = new Map(); // 房號 → 連線編號
 
 /* ---------- 主控端 ----------
    只看得到公開進度，看不到任何人的身分，社長自己也能下場玩 */
-const adminSockets = new Set();
+const adminSockets = new Map(); // 連線編號 → 登入憑證
 let adminTimer = null;
 function touchAdmin() {
   if (!adminSockets.size || adminTimer) return;
-  adminTimer = setTimeout(() => { adminTimer = null; const view = adminView(); adminSockets.forEach((id) => io.to(id).emit('admin:state', view)); }, 300);
+  adminTimer = setTimeout(() => { adminTimer = null; const view = adminView(); adminSockets.forEach((t, id) => { if (isAdmin(t)) io.to(id).emit('admin:state', view); else adminSockets.delete(id); }); }, 300);
 }
 const adminView = () => ({
   now: Date.now(),
@@ -419,15 +419,21 @@ const adminView = () => ({
     seats: seatList(r).map((n) => (r.seats[n] ? { n, name: r.seats[n].nickname, online: Boolean(playerAtSeat(r, n)?.socketId), alive: r.status === 'in-game' ? isAlive(r, n) : null } : { n, name: null, alive: r.status === 'in-game' ? isAlive(r, n) : null }))
   }))
 });
-const adminSign = (exp) => crypto.createHmac('sha256', ADMIN_KEY).update(`admin.${exp}`).digest('base64url');
-const adminToken = () => { const exp = Date.now() + 12 * 60 * 60 * 1000; return `${exp}.${adminSign(exp)}`; };
+// 憑證＝到期時間.簽章；用幹部帳號登入時，中間多一段帳號代碼
+const adminSign = (body) => crypto.createHmac('sha256', ADMIN_KEY).update(`admin.${body}`).digest('base64url');
+const adminToken = (id) => { const exp = Date.now() + 12 * 60 * 60 * 1000; const body = id ? `${exp}.${id}` : `${exp}`; return `${body}.${adminSign(body)}`; };
 function isAdmin(t) {
   if (!ADMIN_KEY) return false;
-  const [exp, sign] = text(t, 200).split('.');
-  if (!(Number(exp) > Date.now()) || !sign) return false;
+  const part = text(t, 200).split('.');
+  const sign = part.pop();
+  if (part.length < 1 || part.length > 2 || !(Number(part[0]) > Date.now()) || !sign) return false;
   const a = Buffer.from(sign);
-  const b = Buffer.from(adminSign(exp));
-  return a.length === b.length && crypto.timingSafeEqual(a, b);
+  const b = Buffer.from(adminSign(part.join('.')));
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return false;
+  if (!part[1]) return true;
+  // 幹部帳號：社長在試算表取消勾選後，最慢 5 分鐘失效
+  refreshClub();
+  return club.officers.has(part[1]);
 }
 const adminGuard = { fails: 0, until: 0 };
 // 最近的對局留在記憶體，沒有試算表也能看當天的統計；伺服器重新啟動就會清空
@@ -553,6 +559,21 @@ function voidRecord(room) {
   forget(id);
   pastGames = { at: 0, games: pastGames.games.filter((x) => x.id !== id) };
   if (RECORD_URL) queueSheet(id, () => sendWithRetry({ type: 'void', id })).catch(() => {});
+}
+// 誰是社員、誰是幹部：由社長在試算表的「帳號」分頁勾選，「名冊」分頁的名字也算社員
+const club = { at: 0, loading: null, accounts: [], members: new Set(), officers: new Set(), names: [] };
+function refreshClub(force) {
+  if (!RECORD_URL) return Promise.resolve();
+  if (!club.loading && (force || Date.now() - club.at > 5 * 60 * 1000)) {
+    club.loading = callSheet({ type: 'members' }).then((r) => {
+      club.accounts = (Array.isArray(r.accounts) ? r.accounts : []).filter((a) => a?.member === true && /^A[0-9a-f]{20}$/.test(a.id || ''));
+      club.members = new Set(club.accounts.map((a) => a.id));
+      club.officers = new Set(club.accounts.filter((a) => a.officer === true).map((a) => a.id));
+      club.names = (Array.isArray(r.names) ? r.names : []).map((n) => text(n, 16)).filter(Boolean);
+      club.failed = null;
+    }, (e) => { club.failed = e; console.warn('[試算表] 社員名單', e.message); }).finally(() => { club.at = Date.now(); club.loading = null; });
+  }
+  return club.loading || Promise.resolve();
 }
 let roster = { at: 0, names: [], loading: null };
 async function rosterNames() {
@@ -1344,6 +1365,19 @@ io.on('connection', (socket) => {
     adminGuard.fails = 0;
     return { token: adminToken() };
   });
+  // 幹部用自己的帳號登入主控端
+  socket.on('admin:member_login', async (d, ack) => {
+    if (typeof ack !== 'function') return;
+    const no = (message, code = 'error') => ack({ ok: false, code, message });
+    if (!ADMIN_KEY) { no('主控端還沒啟用，請先在伺服器設定 ADMIN_KEY', 'disabled'); return; }
+    const id = memberId(d?.token);
+    if (!id) { no('登入已過期，請重新登入', 'denied'); return; }
+    socket.data.adminTries = (socket.data.adminTries || 0) + 1;
+    if (socket.data.adminTries > 10) { no('嘗試次數過多，請重新整理後再試'); return; }
+    await refreshClub(true);
+    if (club.officers.has(id)) ack({ ok: true, token: adminToken(id) });
+    else no(club.failed ? '暫時連不到社團試算表，請改用共用密碼登入' : '這個帳號還不是幹部。請社長在試算表的「帳號」分頁勾選「幹部」', 'not_officer');
+  });
   const onAdmin = (event, handler) => on(event, (d) => {
     if (!isAdmin(d.token)) throw new UserError('請重新登入主控端', 'denied');
     return handler(d);
@@ -1353,7 +1387,7 @@ io.on('connection', (socket) => {
     if (!room) throw new UserError('這個房間已經結束', 'not_found');
     return room;
   };
-  onAdmin('admin:watch', () => { adminSockets.add(socket.id); socket.emit('admin:state', adminView()); });
+  onAdmin('admin:watch', (d) => { adminSockets.set(socket.id, d.token); socket.emit('admin:state', adminView()); });
   // 開桌：先建立房間，法官再用房號和接管碼接手
   onAdmin('admin:create_rooms', (d) => {
     const list = (Array.isArray(d.rooms) ? d.rooms : []).slice(0, 10);
@@ -1378,9 +1412,11 @@ io.on('connection', (socket) => {
   socket.on('admin:games', async (d, ack) => {
     if (typeof ack !== 'function') return;
     if (!isAdmin(d?.token)) { ack({ ok: false, code: 'denied', message: '請重新登入主控端' }); return; }
-    try { ack({ ok: true, games: await allGames(), saved: Boolean(RECORD_URL) }); } catch (e) {
+    await refreshClub();
+    const people = { ids: [...club.members], names: [...new Set([...club.names, ...club.accounts.map((a) => a.name)])] };
+    try { ack({ ok: true, games: await allGames(), saved: Boolean(RECORD_URL), people }); } catch (e) {
       console.warn('[試算表] 歷史', e.message);
-      ack({ ok: true, games: [...recent].reverse(), saved: false, warning: `讀不到試算表，目前只有這次開機後的對局。原因：${e.message}` });
+      ack({ ok: true, games: [...recent].reverse(), saved: false, people, warning: `讀不到試算表，目前只有這次開機後的對局。原因：${e.message}` });
     }
   });
 
@@ -1422,11 +1458,14 @@ io.on('connection', (socket) => {
   });
 
   /* ===== 玩家 ===== */
-  // 名冊只回傳符合輸入文字的前 6 個，不會整份給出去
+  // 名冊只給登入的社員看，而且只回傳符合輸入文字的前 6 個
   socket.on('player:suggest', async (data, ack) => {
     if (typeof ack !== 'function') return;
     const q = text(data?.q, 16);
     if (!q || !rooms[text(data?.roomCode, 6)]) { ack({ ok: true, names: [] }); return; }
+    const id = memberId(data?.member);
+    if (id) await refreshClub();
+    if (!id || !club.members.has(id)) { ack({ ok: true, names: [] }); return; }
     const names = await rosterNames().catch(() => []);
     ack({ ok: true, names: names.filter((n) => n.includes(q)).slice(0, 6) });
   });

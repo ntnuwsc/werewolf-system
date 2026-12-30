@@ -2,7 +2,7 @@ import { useSyncExternalStore } from 'react';
 import { load, save, drop } from './storage';
 import { send } from './connection';
 
-// 社員登入狀態，存在這台裝置。登入只用來認人，不會取得信箱以外的資料，也不會存信箱
+// 登入狀態，存在這台裝置。登入只用來認人，不會取得信箱以外的資料，也不會存信箱
 const KEY = 'f2f_member';
 let member = load(KEY);
 if (!member?.token) member = null;

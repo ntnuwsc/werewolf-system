@@ -4,6 +4,8 @@ import { socket, send } from '../lib/connection';
 import RoomsTab from './RoomsTab';
 import OpenTab from './OpenTab';
 import StatsTab from './StatsTab';
+import MemberModal from '../components/MemberModal';
+import { useMember } from '../lib/member';
 
 // 主控端：社長同時看多桌。只有公開進度，看不到任何人的身分，社長自己也能下場玩
 const KEY = 'f2f_admin';
@@ -20,6 +22,8 @@ export default function AdminApp() {
   const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState('');
   const [message, setMessage] = useState('');
+  const [signIn, setSignIn] = useState(false);
+  const member = useMember();
   const timer = useRef(null);
   const say = useCallback((m) => { setToast(m); clearTimeout(timer.current); timer.current = setTimeout(() => setToast(''), 3800); }, []);
   const logout = useCallback((m) => { write(null); setToken(null); setState(null); if (m) say(m); }, [say]);
@@ -48,16 +52,35 @@ export default function AdminApp() {
     setToken(r.token);
   };
 
+  const memberLogin = async () => {
+    setBusy(true);
+    const r = await send('admin:member_login', { token: member.token }, 40000);
+    setBusy(false);
+    if (!r.ok) { say(r.code === 'timeout' ? '伺服器還沒更新完，請稍後再試' : r.message); return; }
+    write(r.token);
+    setToken(r.token);
+  };
+
   return (
     <div className="app">
       <header className="topbar"><span className="bold">主控端</span>{token && <button type="button" className="btn sm plain" onClick={() => logout()}><LogOut size={14} />登出</button>}</header>
       {!online && <div className="banner warn" role="status"><WifiOff size={16} style={{ verticalAlign: '-3px', marginRight: 6 }} />連線中…伺服器閒置後第一次開啟，可能要等約 1 分鐘</div>}
       {!token ? (
-        <form className="page narrow center" onSubmit={login}>
-          <div className="center-text"><h2>登入主控端</h2><p className="muted small" style={{ marginTop: '.3rem' }}>給社長管理多桌使用。玩家和法官請回<a href="/">首頁</a>。</p></div>
-          <input className="field" type="password" autoComplete="current-password" placeholder="主控端密碼" aria-label="主控端密碼" value={key} onChange={(e) => setKey(e.target.value)} />
-          <button type="submit" className="btn primary big" disabled={busy || !key || !online}>{busy ? '登入中…' : '登入'}</button>
-        </form>
+        <main className="page narrow center">
+          <div className="center-text"><h2>登入主控端</h2><p className="muted small" style={{ marginTop: '.3rem' }}>給社長和幹部管理多桌使用。玩家和法官請回<a href="/">首頁</a>。</p></div>
+          {member?.name ? (
+            <>
+              <button type="button" className="btn primary big" disabled={busy || !online} onClick={memberLogin}>{busy ? '確認中…' : `用「${member.name}」的帳號進入`}</button>
+              <button type="button" className="btn plain sm" onClick={() => setSignIn(true)}>換帳號</button>
+            </>
+          ) : <button type="button" className="btn primary big" disabled={!online} onClick={() => setSignIn(true)}>用幹部帳號登入</button>}
+          <details className="card"><summary>改用共用密碼</summary>
+            <form className="stack" style={{ marginTop: '.6rem' }} onSubmit={login}>
+              <input className="field" type="password" autoComplete="current-password" placeholder="主控端密碼" aria-label="主控端密碼" value={key} onChange={(e) => setKey(e.target.value)} />
+              <button type="submit" className="btn" disabled={busy || !key || !online}>用密碼登入</button>
+            </form>
+          </details>
+        </main>
       ) : (
         <div className="admin">
           <nav className="row" style={{ gap: '.4rem' }}>{TABS.map(([id, label, Icon]) => <button key={id} type="button" className={`btn grow ${tab === id ? 'primary' : ''}`} style={{ padding: '.4rem' }} aria-current={tab === id ? 'page' : undefined} onClick={() => setTab(id)}><Icon size={16} />{label}</button>)}</nav>
@@ -74,6 +97,7 @@ export default function AdminApp() {
           {tab === 'stats' && <StatsTab call={call} />}
         </div>
       )}
+      {signIn && <MemberModal onClose={() => setSignIn(false)} />}
       {toast && <div className="toast" role="alert">{toast}</div>}
     </div>
   );

@@ -7,7 +7,7 @@ import { GOOGLE_SDK, LINE_SDK, backFromLine, loadScript, login, logout, myGames,
 
 const WIN = { good: '好人勝', wolves: '狼人勝', third: '第三方勝' };
 
-function SignIn() {
+export function SignIn({ intro = '登入後，換手機也會回到自己的位子，並且可以看自己的戰績。不登入一樣可以玩。' }) {
   const [config, setConfig] = useState(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -43,10 +43,11 @@ function SignIn() {
   if (config && !config.google && !config.line) return <p>帳號登入還沒啟用。現在直接填暱稱就能玩。</p>;
   return (
     <>
-      <p className="small">登入後，換手機也會回到自己的位子，並且可以看自己的戰績。不登入一樣可以玩。</p>
+      <p className="small">{intro}</p>
       {!config && !error && <p className="muted small">讀取中…</p>}
-      {config?.line && <button type="button" className="btn big" style={{ background: '#06c755', borderColor: '#06c755', color: '#fff' }} disabled={busy} onClick={() => line(config.line, true)}>用 LINE 登入</button>}
       {config?.google && <div ref={box} style={{ minHeight: 44, display: 'flex', justifyContent: 'center', colorScheme: 'light' }} />}
+      {config?.google && config.line && <p className="small">建議用 Google 登入，之後暗月聯賽也用同一個帳號。LINE 不能登入聯賽，戰績也不會和 Google 合併。</p>}
+      {config?.line && <button type="button" className="btn" disabled={busy} onClick={() => line(config.line, true)}><span aria-hidden="true" style={{ width: 10, height: 10, borderRadius: 5, background: '#06c755' }} />用 LINE 登入</button>}
       {busy && <p className="small center-text">登入中…</p>}
       {error && <p className="warn small bold" role="alert">{error}</p>}
       <p className="muted small">社團只會存你取的名字和對局紀錄，不會存信箱（<a href="/privacy.html" target="_blank" rel="noreferrer">隱私權說明</a>）。{config?.google && '在 LINE 裡面打開這個網頁時，Google 登入可能會被擋，請改用瀏覽器。'}</p>
@@ -61,7 +62,7 @@ function NameForm({ member, onDone }) {
   const submit = async (e) => { e.preventDefault(); setBusy(true); const r = await rename(name.trim()); setBusy(false); if (r.ok) onDone(); else setError(r.message); };
   return (
     <form className="stack" onSubmit={submit}>
-      <label className="stack"><span className="bold">{member.name ? '改名字' : '你在社團用的名字'}</span><input className="field" maxLength={16} value={name} onChange={(e) => setName(e.target.value)} /></label>
+      <label className="stack"><span className="bold">{member.name ? '改名字' : '你的名字（社員請填在社團用的名字）'}</span><input className="field" maxLength={16} value={name} onChange={(e) => setName(e.target.value)} /></label>
       <p className="muted small">會顯示在座位和對局紀錄上，之後可以改。</p>
       {error && <p className="warn small bold" role="alert">{error}</p>}
       <button type="submit" className="btn primary" disabled={busy || !name.trim()}>{busy ? '儲存中…' : '儲存'}</button>
@@ -99,7 +100,7 @@ export default function MemberModal({ onClose }) {
   const member = useMember();
   const [editing, setEditing] = useState(false);
   return (
-    <Modal title={member?.name ? '我的戰績' : '社員登入'} icon={<UserRound size={20} />} onClose={onClose} z={180}>
+    <Modal title={member?.name ? '我的戰績' : '登入'} icon={<UserRound size={20} />} onClose={onClose} z={180}>
       {!member ? <SignIn /> : !member.name || editing ? <NameForm member={member} onDone={() => setEditing(false)} /> : (
         <>
           <div className="row between"><span className="bold" style={{ fontSize: '1.2rem' }}>{member.name}</span><span className="row"><button type="button" className="btn sm" onClick={() => setEditing(true)}>改名字</button><button type="button" className="btn sm plain" onClick={logout}>登出</button></span></div>

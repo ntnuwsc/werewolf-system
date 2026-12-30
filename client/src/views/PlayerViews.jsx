@@ -14,15 +14,15 @@ export function PlayerLogin({ invite, busy, onJoin, onBack, onScan }) {
   const [name, setName] = useState(member?.name || '');
   const [pwd, setPwd] = useState(invite?.password || '');
   const digits = (v) => v.replace(/\D/g, '');
-  // 有社員名冊時，打一個字就列出符合的名字，讓每次的名字一致
+  // 登入的社員打一個字，就列出名冊中符合的名字，讓每次的名字一致
   const [names, setNames] = useState([]);
   const q = name.trim();
   useEffect(() => {
-    if (!q || code.length !== 6) return undefined;
-    const t = setTimeout(async () => { const r = await send('player:suggest', { roomCode: code, q }); if (r.ok) setNames(r.names || []); }, 250);
+    if (!q || code.length !== 6 || !member?.token) return undefined;
+    const t = setTimeout(async () => { const r = await send('player:suggest', { roomCode: code, q, member: member.token }); if (r.ok) setNames(r.names || []); }, 250);
     return () => clearTimeout(t);
-  }, [q, code]);
-  const hints = q ? names.filter((n) => n !== q && n.includes(q)) : [];
+  }, [q, code, member?.token]);
+  const hints = q && member ? names.filter((n) => n !== q && n.includes(q)) : [];
   return (
     <form className="page narrow center" onSubmit={(e) => { e.preventDefault(); onJoin({ roomCode: code, nickname: name.trim(), password: pwd }); }}>
       <h2 className="center-text">加入對局</h2>
