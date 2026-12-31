@@ -235,6 +235,10 @@ function gunCheck(room, seat, role, cause) {
   if (cause === 'explode') return null; // 自爆不能開槍，不用另外提醒
   if (cause === 'charm') return { can: null, why: '殉情出局，請依角色互動判定決定' };
   if (king && countCamps(room).wolves === 0) return { can: false, why: '是場上最後一名狼人，不能開槍' };
+  // 社長確認（2027-01-01）：獵人代替小紅帽出局、被潛行者暗殺可以開槍；被黑蝙蝠反彈不能
+  if (role === '獵人' && cause === 'hood') return { can: true, why: '代替小紅帽出局，可以開槍' };
+  if (role === '獵人' && cause === 'stalk') return { can: true, why: '被潛行者暗殺出局，可以開槍' };
+  if (role === '獵人' && cause === 'bounce') return { can: false, why: '被黑蝙蝠反彈出局，不能開槍' };
   if (cause === 'wolf') return { can: true, why: '被狼人擊殺出局，可以開槍' };
   if (cause === 'exile') return { can: true, why: '被放逐出局，可以開槍' };
   return { can: null, why: '不是狼刀或放逐造成的出局，請依角色互動判定決定' };
@@ -1163,7 +1167,7 @@ io.on('connection', (socket) => {
     });
     // 出局原因用來判斷能不能開槍；舊版網頁沒有傳，就從狼刀和毒藥推算
     const causes = {};
-    if (d.causes && typeof d.causes === 'object') Object.entries(d.causes).forEach(([s, c]) => { if (['wolf', 'poison', 'dream', 'charm', 'follow'].includes(c)) causes[requireSeat(room, s)] = c; });
+    if (d.causes && typeof d.causes === 'object') Object.entries(d.causes).forEach(([s, c]) => { if (['wolf', 'poison', 'dream', 'charm', 'follow', 'hood', 'stalk', 'bounce'].includes(c)) causes[requireSeat(room, s)] = c; });
     else { if (night.kill) causes[night.kill] = 'wolf'; if (night.poison) causes[night.poison] = 'poison'; }
     // 其他角色的記憶：不能連續的對象、用過的技能、榜樣、學習對象，以及今天生效的詛咒、禁言、魅惑
     const seatOrNull = (v) => (v ? requireSeat(room, v) : null);
