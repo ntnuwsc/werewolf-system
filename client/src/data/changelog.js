@@ -33,6 +33,12 @@ export const BEFORE = [
 
 export const UPDATES = [
   {
+    version: '2.8.2', date: '2027-01-01', title: '殉情不能開槍',
+    changed: [
+      '獵人、狼王殉情出局時，直接提醒不能開槍（照手冊，以前由法官判斷）'
+    ]
+  },
+  {
     version: '2.8.1', date: '2027-01-01', title: '獵人開槍的判斷',
     changed: [
       '獵人代替小紅帽出局、被潛行者暗殺，直接提醒可以開槍；被黑蝙蝠反彈則不能開槍（以前由法官判斷）'

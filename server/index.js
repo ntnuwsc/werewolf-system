@@ -233,7 +233,8 @@ function gunCheck(room, seat, role, cause) {
   if (cause === 'fear') return { can: false, why: '當晚被夢魘恐懼，失去技能，不能開槍' };
   if (cause === 'follow') return { can: false, why: '跟隨出局，不能開槍' };
   if (cause === 'explode') return null; // 自爆不能開槍，不用另外提醒
-  if (cause === 'charm') return { can: null, why: '殉情出局，請依角色互動判定決定' };
+  // 手冊：殉情的獵人或狼王無法開槍（沒有寫到覺醒狼王）
+  if (cause === 'charm') return role === '覺醒狼王' ? { can: null, why: '殉情出局，請依角色互動判定決定' } : { can: false, why: '殉情出局，不能開槍' };
   if (king && countCamps(room).wolves === 0) return { can: false, why: '是場上最後一名狼人，不能開槍' };
   // 社長確認（2027-01-01）：獵人代替小紅帽出局、被潛行者暗殺可以開槍；被黑蝙蝠反彈不能
   if (role === '獵人' && cause === 'hood') return { can: true, why: '代替小紅帽出局，可以開槍' };
